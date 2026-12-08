@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import { buildVehicle, prepareVehicle, loadCustomModel, studioEnvironment, CARS, CAR_COLORS, CAR_BY_ID, DEFAULT_CAR, CarPreview } from './vehicles.js';
 import { Scenery, signalPhase, forceGreen, holdSignal } from './scenery.js';
-import { addRoadLayers, roadFeatures, roadEmpty, roadside } from './roads.js';
+import { addRoadLayers, addCityRoadLayers, roadFeatures, roadEmpty, roadside } from './roads.js';
 import { startUpdater, describeUpdate, UPDATES_SUPPORTED } from './updater.js';
 import { addDriveTimeLayers, DriveTime } from './drivetime.js';
 import { OFFLINE_SUPPORTED, OfflineMaps, STATES, statesAt, fmtBytes, offlineStyle } from './offline.js';
@@ -747,6 +747,9 @@ function onStyleLoad() {
     driveTime ||= new DriveTime(map, TOKEN);
     driveTime.restore();
   }
+  // Every street around us, then the road we're on (drawn from our own lane model) on top.
+  addCityRoadLayers(addLayer, pxPerMetre(car.ll[1]),
+    online ? { source: 'nd-green', sourceLayer: 'road' } : { source: 'offline', sourceLayer: 'roads' });
   map.addSource('nd-road', { type: 'geojson', data: roadEmpty(), tolerance: 0.05, buffer: 16 });
   roadShown = false;
   addRoadLayers(addLayer, undefined, pxPerMetre(car.ll[1]));
@@ -993,6 +996,7 @@ function startTrip(place, r, { stops = [], alts = [], keepSpeed = false, from = 
     place, name: place.name, dest: place.lngLat,
     duration: r.duration, typical: r.duration_typical ?? null, alts,
     arrived: false, trim: -1, cong, corners, junctions: buildJunctions(route, r.legs, corners),
+    splits: buildSplits(route, r.legs, corners),
     signals: [], sigWait: 0,
     preview, starting: false,   // preview: shown from above until Go; starting: camera flying down
     lanes, ribbon: ribbonGeometry(route, lanes),
@@ -1280,6 +1284,7 @@ function buildJunctions(route, legs, corners) {
       const d = pr.d;
       if (pr.dist > 4 || d < 50 || d > route.length - 60) continue;
       if (corners.some((c) => d > c.a - 40 && d < c.b + 40)) continue;
+      if (splitInfo(x)) continue;                         // the route leaves the road here: see buildSplits
       if (out.length && d - out[out.length - 1].d < 30) continue;
       const exits = [];
       x.bearings.forEach((b, i) => {
@@ -1287,6 +1292,47 @@ function buildJunctions(route, legs, corners) {
         exits.push({ i, h: b * DEG });
       });
       if (exits.length) out.push({ d, h: route.headingAt(d, 6), exits, busy: new Set() });
+    }
+  }
+  return out;
+}
+
+// Where the route leaves the road it's on (a turn at a junction, a freeway exit, a fork):
+// in-heading, the route's way out, and the other ways out. null where the route goes straight on.
+function splitInfo(x) {
+  if (!x.bearings || x.bearings.length < 3 || x.in == null || x.out == null) return null;
+  const hIn = x.bearings[x.in] * DEG + Math.PI;            // heading arriving (bearings point away)
+  const outH = x.bearings[x.out] * DEG;
+  const relOut = angDiff(hIn, outH);
+  const others = [];
+  x.bearings.forEach((b, i) => { if (i !== x.in && i !== x.out && x.entry?.[i] !== false) others.push({ i, h: b * DEG }); });
+  const straightest = Math.min(Infinity, ...others.map((o) => Math.abs(angDiff(hIn, o.h))));
+  const turns = Math.abs(relOut) > 0.6;
+  const forks = straightest < 0.5 && straightest < Math.abs(relOut) - 0.12;
+  if (!turns && !forks) return null;
+  return { hIn, outH, inBack: x.bearings[x.in] * DEG, others };
+}
+
+// Every split along the route. Traffic decides at each one: only cars already in the right
+// lane may follow the route through it; the rest carry straight on (or turn the other way).
+function buildSplits(route, legs, corners) {
+  const out = [];
+  let hint = 0;
+  for (const s of legs.flatMap((l) => l.steps)) {
+    for (const x of s.intersections || []) {
+      const info = splitInfo(x);
+      if (!info) continue;
+      const pr = projectNear(route, toXY(x.location, route.ref), hint);
+      hint = pr.i;
+      if (pr.dist > 6 || pr.d < 30 || pr.d > route.length - 30) continue;
+      if (out.length && pr.d - out[out.length - 1].d < 20) continue;
+      const zone = corners.find((c) => pr.d > c.a - 25 && pr.d < c.b + 25);
+      out.push({
+        ...info, d: pr.d, xy: toXY(x.location, route.ref),
+        // Where each direction's approach leaves the route's own (curving) line.
+        endFwd: Math.min(zone ? zone.a : Infinity, pr.d - 8),
+        endBack: Math.max(zone ? zone.b : -Infinity, pr.d + 8),
+      });
     }
   }
   return out;
@@ -1632,11 +1678,102 @@ function buildTurn(n, j, ex, left) {
   };
 }
 
+// A car leaving the route at a split: its lane up to where the route starts to bend, a
+// curve through the junction, then straight down the road it chose. Straight on keeps the
+// car's own lane; a turn ends in the right-hand lane of the side street.
+function buildSplitPath(n, sp, ex, rel) {
+  const r = trip.route, dir = n.dir, side = npcSide(n);
+  const straight = Math.abs(rel) < 0.6, left = !straight && rel < 0;
+  let dA = dir === 1 ? Math.min(sp.endFwd, sp.d - (left ? 3 : 8)) : Math.max(sp.endBack, sp.d + (left ? 3 : 8));
+  if ((dA - n.d) * dir < 0.5) dA = n.d + dir * 0.5;                // already there: turn from here
+  const pts = [];
+  for (let dd = n.d; (dA - dd) * dir > 0.5; dd += dir * 2) pts.push(laneXY(r, dd, side));
+  const A = laneXY(r, dA, side);
+  pts.push(A);
+  const approachPts = pts.length;
+  const hA = r.headingAt(dA, 3) + (dir === 1 ? 0 : Math.PI);
+  const C = sp.xy;
+  const off = straight ? Math.abs(side) : LANE;
+  const fwd = straight ? 12 : left ? 11 : 8;
+  const ux = Math.sin(ex.h), uy = Math.cos(ex.h), nx = Math.cos(ex.h), ny = -Math.sin(ex.h);
+  const B = [C[0] + ux * fwd + nx * off, C[1] + uy * fwd + ny * off];
+  const L = Math.hypot(B[0] - A[0], B[1] - A[1]) * 0.5;
+  const P1 = [A[0] + Math.sin(hA) * L, A[1] + Math.cos(hA) * L];
+  const P2 = [B[0] - ux * L, B[1] - uy * L];
+  for (let k = 1; k <= 16; k++) {
+    const t = k / 16, u = 1 - t;
+    const w0 = u * u * u, w1 = 3 * u * u * t, w2 = 3 * u * t * t, w3 = t * t * t;
+    pts.push([w0 * A[0] + w1 * P1[0] + w2 * P2[0] + w3 * B[0], w0 * A[1] + w1 * P1[1] + w2 * P2[1] + w3 * B[1]]);
+  }
+  const arcEnd = pts.length;
+  for (let t = fwd + 3; t <= fwd + EXIT_LEN; t += 3) pts.push([C[0] + ux * t + nx * off, C[1] + uy * t + ny * off]);
+  const path = new Route(pts.map((p) => toLL(p[0], p[1], r.ref)));
+  const sArc = path.cum[approachPts - 1], sOut = path.cum[arcEnd - 1];
+  return {
+    j: sp, ex, left, straight, path, s: 0, d0: n.d, sArc, sYield: Math.max(0, sArc - 0.5),
+    sLeave: sArc + (sOut - sArc) * 0.8, sClear: sOut + 2,
+    limit: trip.limitAt(sp.d), committed: !left && dir === 1, cleared: false, wait: 0,
+    key: `${sp.d.toFixed(0)}:${ex.i}:${straight ? n.lane : 'turn'}`,
+  };
+}
+
+// The ways a car can go at a split, from the lane it's in now: following the route is only
+// allowed from the lane on that side, a turn the other way only from the lane on its side.
+function splitWays(n, sp) {
+  const L = trip.lanes;
+  const c = L.count(n.d), lane = Math.min(n.lane, c - 1);
+  const hIn = n.dir === 1 ? sp.hIn : sp.outH + Math.PI;            // oncoming cars arrive up our way out
+  const edgeOK = (rel) => (rel < 0 ? lane === c - 1 : lane === 0);
+  const ways = sp.others.map((e) => ({ ex: e, rel: angDiff(hIn, e.h) }));
+  return {
+    followOK: edgeOK(angDiff(hIn, n.dir === 1 ? sp.outH : sp.inBack)),
+    straight: ways.filter((o) => Math.abs(o.rel) < 0.5),
+    turns: L.divided(sp.d) ? [] : ways.filter((o) => Math.abs(o.rel) > 0.75 && Math.abs(o.rel) < 2.3 && edgeOK(o.rel)),
+  };
+}
+const pick = (a) => a[Math.floor(Math.random() * a.length)];
+
+// What a car means to do at a split, decided as it comes within 170 m: null = follow the
+// route, else { ex, rel } = leave it there.
+function chooseAtSplit(n, sp) {
+  const w = splitWays(n, sp);
+  if (w.followOK && Math.random() < 0.5) return null;
+  const pool = [...w.straight, ...w.straight, ...w.turns];
+  return pool.length ? pick(pool) : null;
+}
+
+// Checked again just before the split, from the lane the car ended up in: whoever isn't in
+// the lane for the way it meant to go goes another way it can from there.
+function confirmAtSplit(n, sp, ch) {
+  const w = splitWays(n, sp);
+  if (!ch) return w.followOK ? null : pick(w.straight) ?? pick(w.turns) ?? null;
+  if (Math.abs(ch.rel) < 0.5 || w.turns.some((o) => o.ex === ch.ex)) return ch;
+  return pick(w.straight) ?? (w.followOK ? null : pick(w.turns) ?? ch);
+}
+
 // Cars only look at traffic that is still on the route itself.
 const onRoad = (o) => o.visible && !o.offRoute;
 
 // Should this car take a side street at the junction coming up? Decided once per junction.
 function maybeTurn(n) {
+  // Splits: decide early (so a car that's going straight doesn't merge toward our turn
+  // lane), then leave the route once close.
+  let sp = null;
+  for (const x of trip.splits || []) {
+    const ahead = (x.d - n.d) * n.dir;
+    if (ahead >= 0 && ahead <= 170 && (!sp || ahead < (sp.d - n.d) * n.dir)) sp = x;
+  }
+  if (sp) {
+    if (n.plan?.sp !== sp) n.plan = { sp, choice: chooseAtSplit(n, sp) };
+    const end = n.dir === 1 ? sp.endFwd : sp.endBack;
+    const toEnd = (end - n.d) * n.dir;
+    if (toEnd < 30 && !n.plan.sure) { n.plan.sure = true; n.plan.choice = confirmAtSplit(n, sp, n.plan.choice); }
+    const ch = n.plan.choice;
+    if (!ch) return;
+    // Cars on the same way out keep their distance by path (see stepTurning), so no waiting here.
+    if (toEnd < 30) n.turn = buildSplitPath(n, sp, ch.ex, ch.rel);
+    return;
+  }
   for (const j of trip.junctions) {
     const ahead = (j.d - n.d) * n.dir;
     if (ahead < 28 || ahead > 42) continue;
@@ -1661,7 +1798,7 @@ function maybeTurn(n) {
 
 function endTurn(n) {
   if (!n.turn) return;
-  n.turn.j.busy.delete(n.turn.ex.i);
+  if (!n.turn.key) n.turn.j.busy.delete(n.turn.ex.i);
   n.turn = null;
 }
 
@@ -1807,6 +1944,7 @@ function chooseRole(n, d) {
 
 function placeNPC(n, d) {
   endTurn(n);
+  n.plan = null;
   n.offRoute = false;
   n.seen = null;
   // Nudge forward until there's room in its lane; if there's none, try again shortly.
@@ -1892,8 +2030,12 @@ function stepLanes(n, dt) {
   const L = trip.lanes;
   // Still in the wrong lane close to a turn or a lane drop: ease off until there's a gap.
   const c0 = L.count(n.d);
-  let squeeze = Math.min(n.lane, c0 - 1) > Math.min(L.count(n.d + 45 * n.dir), L.count(n.d + 25 * n.dir)) - 1;
-  if (n.dir === 1) { const nd = L.need(n.d + 40); if (nd >= 0 && nd !== Math.min(n.lane, c0 - 1)) squeeze = true; }
+  // How far ahead this car's road is the route's: a car leaving at a split doesn't care
+  // what the route's lanes do after it.
+  const sp = n.plan?.sp, spAhead = sp ? (sp.d - n.d) * n.dir : Infinity;
+  const leaving = sp && n.plan.choice && spAhead > 0;
+  const reach = (a) => (leaving ? Math.min(a, Math.max(0, spAhead - 6)) : a);
+  const squeeze = Math.min(n.lane, c0 - 1) > Math.min(L.count(n.d + reach(45) * n.dir), L.count(n.d + reach(25) * n.dir)) - 1;
   n.yield = squeeze && n.lc >= 1;
   if (n.lc < 1) {
     n.lc = Math.min(1, n.lc + dt / 3.2);
@@ -1915,13 +2057,11 @@ function stepLanes(n, dt) {
   n.lcT = 0.7 + Math.random() * 0.8;
   const near = (x) => Math.abs(x - n.d) < 45;
   if (trip.junctions.some((j) => near(j.d)) || trip.signals.some((sg) => near(sg.d)) || trip.corners.some((z) => n.d > z.a - 30 && n.d < z.b + 10)) return;
+  if (sp && !n.plan.choice && spAhead > 0) return;                  // following the route through a split: stay in lane
   let cAhead = c;
-  for (let a = 25; a <= 160; a += 27) cAhead = Math.min(cAhead, L.count(n.d + a * n.dir));
-  let want = null, need = -1;
-  if (n.dir === 1) for (let a = 0; a <= 160 && need < 0; a += 20) need = L.need(n.d + a);
-  if (need >= 0 && need !== Math.min(n.lane, c - 1)) want = n.lane + Math.sign(need - n.lane);   // get in lane for the turn
-  else if (need >= 0) return;
-  else if (n.lane > cAhead - 1) want = n.lane - 1;                               // our lane ends ahead
+  for (let a = 25; a <= 160; a += 27) cAhead = Math.min(cAhead, L.count(n.d + reach(a) * n.dir));
+  let want = null;
+  if (n.lane > cAhead - 1) want = n.lane - 1;                                   // our lane ends ahead
   else if (n.lead && n.lead.gap < 32 && n.lead.v < plannedSpeed(trip, n.d, n.dir, n.k) - 2 && n.lane < Math.min(c, cAhead) - 1) want = n.lane + 1;   // pass on the left
   else if (n.lane > 0 && Math.random() < 0.1) want = n.lane - 1;            // keep right
   if (want == null || !laneClear(n, want)) return;
@@ -1938,13 +2078,27 @@ function stepLanes(n, dt) {
 
 function stepTurning(n, dt) {
   const T = n.turn;
-  n.blink = T.s < T.sLeave + 4 ? (T.left ? 'L' : 'R') : null;
+  n.blink = T.s < T.sLeave + 4 && !T.straight ? (T.left ? 'L' : 'R') : null;
   let target = plannedSpeed({ route: T.path, limitAt: () => T.limit }, T.s, 1, n.k);
   if (T.s < T.sLeave) target = Math.min(target, followLimit(n, n.d));
-  if (T.s < T.sArc) target = Math.min(target, cornerLimit(n));
+  const crossing = T.key && n.dir === -1;            // oncoming car cutting across where we turn
+  if (crossing) n.commit = -1;                       // not taking the route's bend: nobody waits for it
+  if (T.s < T.sArc) target = Math.min(target, crossing ? Infinity : cornerLimit(n), signalLimit(n.d, n.v, n.dir));
+  if (T.key) {
+    // Cars leaving the same way in the same lane: keep a gap once they're off the route.
+    for (const o of vehicles.npcs) {
+      const U = o.turn;
+      if (o === n || !o.visible || !U || U.key !== T.key) continue;
+      const ahead = (U.s - U.sArc) - (T.s - T.sArc);
+      if (ahead <= 0) continue;
+      const gap = ahead - ((o.car?.length ?? 4.7) + (n.car?.length ?? 4.7)) / 2 - 0.3;
+      target = Math.min(target, gap > 0 ? followSpeed(o.v, gap) : 0);
+    }
+  }
   if (!T.committed) {
     const toYield = T.sYield - T.s;
-    if (leftBlocked(n, T.j)) target = Math.min(target, stopFor(toYield));
+    const egoNear = crossing && car.d > T.j.d - 35 && car.d < T.j.d + 14;   // we're at or in the junction
+    if (egoNear || (T.left && leftBlocked(n, T.j))) target = Math.min(target, stopFor(toYield));
     else if (toYield <= commitDist(n.v)) T.committed = true;
   }
   const before = n.v;
@@ -1957,6 +2111,7 @@ function stepTurning(n, dt) {
   if (!T.committed && T.wait > 10) {
     // Waited too long for a gap: give up and carry straight on along the route.
     n.seen = T.j;
+    if (n.plan?.sp === T.j) n.plan.choice = pick(splitWays(n, T.j).straight) ?? null;   // go straight instead
     endTurn(n);
     return false;
   }

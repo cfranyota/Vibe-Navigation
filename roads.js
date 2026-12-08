@@ -38,9 +38,54 @@ export function addRoadLayers(addLayer, before, ppm) {
     id, type: 'fill-extrusion', source: 'nd-road', slot: 'middle', filter: ['==', ['get', 'k'], kind],
     paint: { 'fill-extrusion-color': color, 'fill-extrusion-height': h, 'fill-extrusion-base': 0, 'fill-extrusion-vertical-gradient': false },
   }, before);
-  raised('nd-walk', 'walk', '#9e9a92', 0.13);
+  raised('nd-walk', 'walk', '#c9c5bd', 0.13);
   raised('nd-curb', 'curb', '#c4c0b6', 0.16);
   raised('nd-barrier', 'barrier', '#b8b5ad', 0.85);
+}
+
+/**
+ * Every other street in view, from the map's own road data: sidewalks, curbs, asphalt,
+ * double yellow centre lines, white edge lines and dashed lane lines, all in real metres.
+ * Widths come from the road's class (and whether it's one-way). Added before the route's
+ * own road layers so the road we're on draws on top. `src` is { source, sourceLayer }.
+ */
+export function addCityRoadLayers(addLayer, ppm, { source, sourceLayer }) {
+  const cls = ['coalesce', ['get', 'class'], ['get', 'kind_detail'], ''];
+  const one = ['any', ['==', ['get', 'oneway'], 'true'], ['==', ['get', 'oneway'], true], ['==', ['get', 'oneway'], 'yes']];
+  const tunnel = ['any', ['==', ['get', 'structure'], 'tunnel'], ['==', ['get', 'is_tunnel'], true]];
+  const either = (a, b) => ['case', one, a, b];
+  const LINKS = ['motorway_link', 'trunk_link', 'primary_link', 'secondary_link', 'tertiary_link'];
+  const STREETS = ['street', 'street_limited', 'residential', 'unclassified', 'living_street'];
+  // Kerb-to-kerb width in metres.
+  const W = ['match', cls,
+    'motorway', 11.5, 'trunk', either(10.5, 14.5), 'primary', either(10.5, 14.5),
+    'secondary', either(7.5, 11), 'tertiary', either(7, 10),
+    LINKS, 5, STREETS, either(6.5, 9), 'service', 4.5, 0];
+  const FAST = ['motorway', 'trunk', ...LINKS];
+  const fast = ['match', cls, FAST, true, false];
+  const m = (w) => ['interpolate', ['exponential', 2], ['zoom'], 14, ['*', w, ppm(14)], 22, ['*', w, ppm(22)]];
+  const base = ['all', ['==', ['geometry-type'], 'LineString'], ['!', tunnel], ['>', W, 0]];
+  const line = (id, filter, paint, layout = {}) => addLayer({
+    id, type: 'line', source, 'source-layer': sourceLayer, slot: 'middle', minzoom: 14,
+    filter: ['all', base, ...filter], layout: { 'line-join': 'round', ...layout }, paint,
+  });
+  const paintLine = (color) => ({ 'line-color': color, 'line-emissive-strength': 0.6 });
+
+  // Sidewalk, then curb, then asphalt: at a crossing the asphalt of each street covers the
+  // other's curbs and sidewalks, so corners open up like real intersections.
+  line('nd-city-walk', [['!', fast], ['!=', cls, 'service']], { 'line-color': '#d3cfc7', 'line-width': m(['+', W, 2 * (CURB + WALK)]) });
+  line('nd-city-curb', [], { 'line-color': ['case', fast, '#9c9993', '#e2dfd8'], 'line-width': m(['+', W, ['case', fast, 1.2, 2 * CURB]]) });
+  line('nd-city-asphalt', [], { 'line-color': '#2f3136', 'line-width': m(W) }, { 'line-cap': 'butt' });
+  // White edge lines on fast and major roads (one line each side, via the gap width).
+  line('nd-city-edge', [['match', cls, [...FAST, 'primary', 'secondary'], true, false]],
+    { ...paintLine('#e6e5df'), 'line-width': m(LINE_W), 'line-gap-width': m(['-', W, 0.9]) });
+  // Double yellow down the middle of two-way main roads.
+  line('nd-city-centre', [['!', one], ['match', cls, ['trunk', 'primary', 'secondary', 'tertiary'], true, false]],
+    { ...paintLine('#e0b12e'), 'line-width': m(0.11), 'line-gap-width': m(0.14) });
+  // Dashed lane lines: offset from the middle by the lane layout (gap 0 = one line down the middle).
+  const lanes = ['match', cls, 'motorway', 3.6, ['trunk', 'primary'], either(3.3, 6.6), ['secondary', 'tertiary'], either(0, -1), -1];
+  line('nd-city-lanes', [['>=', lanes, 0]],
+    { ...paintLine('#e6e5df'), 'line-width': m(LINE_W), 'line-gap-width': m(['max', lanes, 0]), 'line-dasharray': [3 / LINE_W, 9 / LINE_W] });
 }
 
 /** Is the road at d a freeway / ramp (no curbs, sidewalks or cross traffic)? */

@@ -63,6 +63,7 @@ Traffic follows the rules of the road:
 - **Keep right except to pass.** Slower cars use the right lane; cars pass on the left, then move back right.
 - **Signals and lane changes.** Cars signal before changing lanes and only move into a gap. They don't change lanes near lights or junctions, and they merge early where a lane ends.
 - **Turns.** Cars turn right only from the right lane and left only from the left lane. Left turns yield to oncoming traffic.
+- **Where your route turns, traffic doesn't have to.** At each junction where the route leaves the road, cars in the turning lane may follow you round the corner. Cars in other lanes carry straight on down the road they're on (or turn the other way from the lane on that side). Oncoming cars crossing the junction wait while you're in it.
 - **Speed and lights.** Nobody exceeds the speed limit. Cars stop for red lights and keep a safe following distance.
 
 Your car does the same in a simulated drive. It cruises in the right lane (a middle lane on big freeways) and moves over well before each exit or turn, with the blinker on. The blue route line shows which lane it will use.
@@ -72,6 +73,7 @@ One-way city streets are recognised where the route turns onto them; a one-way s
 ## Streets
 
 - **The road you're on** is drawn from the same lane model the cars drive on, so every car stays inside a painted lane: asphalt, dashed lane lines, a double yellow centre line on two-way roads, edge lines, curbs and sidewalks in town, and shoulders and concrete barriers on freeways and bridges. Signals get stop lines and crosswalks for both directions. The curb and sidewalk open up where side streets join.
+- **Every other street** around you is drawn the same way from the map's road data, sized by the kind of road: sidewalks, curbs, asphalt, a double yellow centre line on two-way main roads, white edge lines on major roads and freeways, and dashed lane lines on multi-lane roads. It shows from street level up to about zoom 14 (online and with downloaded maps); tunnels are left out.
 - **Smooth turns.** The route is smoothed before anyone drives it: corners at intersections become tight arcs and long sweeping curves lose the kinks from the map data, so cars steer through turns instead of pivoting.
 - **Greenery.** Parks, lawns, gardens, woods, cemeteries and golf courses from the map data are tinted green and planted with bushes and grass tufts near the route (online and with downloaded maps), kept off the road and sidewalks.
 - **Trees** line the route on both sides (in California 70% are palms; elsewhere palms in the south, conifers in the north), kept clear of intersections and motorways. Online, Mapbox's own 3D trees show as well.
