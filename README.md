@@ -2,6 +2,8 @@
 
 A Tesla-style 3D navigation prototype built on Mapbox GL JS v3 (Standard style, night lighting) with a three.js chase-cam car.
 
+**[Download the Android app (APK)](https://github.com/cfranyota/Vibe-Navigation/releases/latest/download/VibeNavigation.apk)**: always the newest build. Open it on an Android device to install; after that the app keeps itself up to date.
+
 ## Run
 
 ```bash
