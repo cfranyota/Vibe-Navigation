@@ -1,0 +1,141 @@
+# Nightdrive Nav
+
+A Tesla-style 3D navigation prototype built on Mapbox GL JS v3 (Standard style, night lighting) with a three.js chase-cam car.
+
+## Run
+
+```bash
+npm install && npm run vendor
+python3 -m http.server 8765 --bind 127.0.0.1
+```
+
+`npm run vendor` copies Mapbox GL, three.js and Capacitor into `vendor/`, so the page loads no code from a CDN.
+
+Open http://localhost:8765 and paste a Mapbox public token (`pk.…`). It is saved in localStorage.
+You can also pass it once as `?token=pk.…`.
+
+## Navigating
+
+The app asks for your location on start. Type where you're going in **Where are you going?** (Enter takes the top match) and it routes from where you are, then follows your GPS. **Simulate** on the trip card previews the drive along the route; **Live GPS** goes back to following you.
+
+- **Voice guidance**: spoken turn prompts from Mapbox. Mute with the speaker button or `V`.
+- **Lane guidance**: lane arrows under the turn banner as a turn gets close, plus a "Then" icon when two turns come back to back.
+- **Live traffic**: routes and arrival times use current traffic. The route line turns amber or red where it's slow, the trip card shows the delay versus a typical day, and slow roads across the city are drawn on the map. Turn that off in Settings.
+- **Other routes**: tap the pin button on the trip card to see alternates with their times; tap one to switch.
+- **Stops and search along the route**: the Charging, Gas, Food, Coffee and Parking buttons search ahead along your route during a trip (or nearby otherwise). **Add stop** routes you through a place before your destination. Up to 8 stops.
+- **Home and Work**: set them in Settings, or right-click or long-press the map and choose Save as Home/Work. They show first in the quick picks.
+- **Speed warning**: the speed and limit sign turn red when you're about 5 mph (8 km/h) over.
+- **Share ETA** from the trip card's ⋯ menu.
+- **Settings** (gear): units, lighting (Auto follows the sun), avoid tolls, highways or ferries, traffic on the map, animated traffic cars, keep the screen on while navigating.
+
+To change destination mid-trip, click the destination name or press `/`. If location is blocked, trips start from a demo spot in downtown San Francisco and play as a simulated drive.
+
+## Your car
+
+Settings → **Your car** → **Change** opens the car picker: a turntable preview (drag to spin it), 25 lookalikes of popular cars, and 13 paint colours.
+
+| Lookalike of | Style |
+| --- | --- |
+| Tesla Model Y, Model 3, Model S, Model X, Cybertruck | Electric crossover, sedan, liftback, SUV, wedge truck |
+| Toyota Prius, Corolla, Camry, RAV4 | Hybrid liftback, compact sedan, midsize sedan, compact SUV |
+| Honda Civic, Accord | Sport compact, fastback sedan |
+| Hyundai Sonata (and its twin, the Kia K5), Elantra, Ioniq 5 | Light-bar sedan, wedge sedan, electric hatch |
+| Subaru Outback, Forester, Crosstrek | Lifted wagon, upright SUV, lifted hatchback |
+| Ford F-150 | Full-size pickup |
+| Dodge Charger | Muscle sedan |
+| Ferrari 458 / F8, Ferrari Roma | Mid-engine supercar, grand tourer |
+| Highlander / Telluride, Sienna / Odyssey, Wrangler / Bronco, Corvette / 911 | Three-row SUV, minivan, off-roader, sports car |
+
+They're lookalikes built to each car's real dimensions and tuned against reference photos, not replicas: no badges or logos. Signature details include the Model Y's front light bar, the Prius's fog-lamp blades and L-shaped tail lamps, Toyota's trapezoid grilles, the Civic's decklid wing, the Accord's chrome-barred grille, the Elantra's H-shaped rear light bar, the Ioniq 5's pixel lamps and black panel, the F-150's C-clamp lamps and running boards, the Charger's hood scoop and widebody, the Ferrari's round tail lamps and triple exhaust, and the Corvette's black roof, wing and quad exhaust. Each body is lofted from about 150 cross-sections with real wheel-arch openings, glass, pillars, door shut lines, mirrors, lamps that wrap the body, turn signals, and wheels with profiled tyres, spoked rims, brake discs and calipers.
+
+**Your own model:** **Import** takes a `.glb` (or a self-contained `.gltf`, including Draco or meshopt compression). It's stood upright, turned to point down the road, scaled to car size and saved on the device. If it drives backwards, tap **Turn around**. Imported wheels don't turn.
+
+## Traffic
+
+Traffic uses the same models. Each time a car comes back into view it's a different model in a different colour, picked roughly in proportion to what's on US roads (lots of RAV4s, F-150s and Camrys, the odd Ferrari), with the shade of each paint varied a little.
+
+Traffic follows the rules of the road:
+
+- **Lanes.** Freeways, ramps, divided highways and one-way streets carry traffic in your direction only, across several lanes. Oncoming cars appear only on two-way roads, on the other side of the centre line.
+- **Keep right except to pass.** Slower cars use the right lane; cars pass on the left, then move back right.
+- **Signals and lane changes.** Cars signal before changing lanes and only move into a gap. They don't change lanes near lights or junctions, and they merge early where a lane ends.
+- **Turns.** Cars turn right only from the right lane and left only from the left lane. Left turns yield to oncoming traffic.
+- **Speed and lights.** Nobody exceeds the speed limit. Cars stop for red lights and keep a safe following distance.
+
+Your car does the same in a simulated drive. It cruises in the right lane (a middle lane on big freeways) and moves over well before each exit or turn, with the blinker on. The blue route line shows which lane it will use.
+
+One-way city streets are recognised where the route turns onto them; a one-way street the route starts on may still show oncoming cars.
+
+## Streets
+
+- **The road you're on** is drawn from the same lane model the cars drive on, so every car stays inside a painted lane: asphalt, dashed lane lines, a double yellow centre line on two-way roads, edge lines, curbs and sidewalks in town, and shoulders and concrete barriers on freeways and bridges. Signals get stop lines and crosswalks for both directions. The curb and sidewalk open up where side streets join.
+- **Smooth turns.** The route is smoothed before anyone drives it: corners at intersections become tight arcs and long sweeping curves lose the kinks from the map data, so cars steer through turns instead of pivoting.
+- **Greenery.** Parks, lawns, gardens, woods, cemeteries and golf courses from the map data are tinted green and planted with bushes and grass tufts near the route (online and with downloaded maps), kept off the road and sidewalks.
+- **Trees** line the route on both sides (palms in the south, conifers in the north), kept clear of intersections and motorways. Online, Mapbox's own 3D trees show as well.
+- **Traffic lights** stand at every intersection the route marks as signalled, with working red, amber and green lights. In a simulated drive your car and traffic stop for red and go on green; a long red changes after a few seconds so the preview keeps moving. With live GPS the lights are only for show: they don't know the real signal timing.
+
+## Offline maps
+
+Settings → **Downloaded states** → **Manage** downloads whole US states (OpenStreetMap data from the daily Protomaps build) for use without internet. **Map data** chooses Auto (downloaded maps when there's no connection), Online or Downloaded.
+
+Downloads run in the background: they keep going with the screen off or another app open, show progress in a notification with a Cancel button, survive a dropped connection (they wait and pick up where they left off), and resume after the app is closed or the tablet restarts. Android 13 and later asks once to allow the notification; downloads work either way.
+
+## Android app
+
+The app is wrapped with Capacitor 7 in `android/`. The web files are copied into it by `npm run sync`.
+
+**Build the APK**
+
+```bash
+export PATH="$HOME/.local/node/bin:$PATH" JAVA_HOME="$HOME/.local/jdk21" ANDROID_HOME="$HOME/Library/Android/sdk"
+npm run apk
+```
+
+The result is `NightdriveNav-debug.apk` in the project folder. (Gradle builds into `~/.cache/nightdrive-nav-build`, outside iCloud Drive, whose sync otherwise leaves duplicate files that break the build.) That is a debug build, which any Android device will install from a file once "Install unknown apps" is allowed for the app that opens it.
+
+**Install on a tablet over USB** (Developer options → USB debugging on):
+
+```bash
+~/Library/Android/sdk/platform-tools/adb install -r NightdriveNav-debug.apk
+```
+
+**What the Android build adds**
+
+- Location permission; Android asks the first time the app uses GPS.
+- Native plugins, used in place of browser features the WebView lacks: `@capacitor-community/text-to-speech` (voice guidance), `@capacitor-community/keep-awake` (screen on while navigating), `@capacitor/share` (share ETA), `@capacitor/app` (back button closes panels; with nothing open it sends the app to the background instead of quitting).
+- Full-screen dark theme with the system bars hidden (swipe from an edge to show them), a dark launch screen and a navigation-arrow icon.
+- Mapbox token: entered once on first launch and kept in the app's storage. If the token has URL restrictions, allow `https://localhost`, which is the app's origin.
+
+**Toolchain on this Mac:** Node.js 26 in `~/.local/node`, Temurin Java 21 in `~/.local/jdk21`, and the existing Android SDK (platform 35). Homebrew no longer has prebuilt packages for Intel Macs, so these came from nodejs.org and adoptium.net.
+
+To debug the app on a device, open `chrome://inspect` in desktop Chrome while it's connected.
+
+## Controls
+
+| Input | Action |
+| --- | --- |
+| Drag | Orbit the camera around the car (left/right) and tilt (up/down) |
+| Scroll / pinch | Zoom |
+| Double-click, R | Recenter behind the car |
+| C | Cycle camera: Chase, High, Orbit |
+| M | Free map mode (normal Mapbox pan/rotate) |
+| L | Lighting: night, dusk, dawn, day |
+| Space | Pause/resume the drive |
+| Arrows / WASD | Orbit and tilt |
+| / | Search for a destination |
+| V | Mute or unmute voice guidance |
+| Right-click / long-press map | Navigate here, add as a stop, save as Home/Work, or place the car here |
+
+## Files
+
+- `index.html`: layout and HUD markup
+- `styles.css`: dashboard styling
+- `app.js`: map, routing (Directions API), search (Search Box API), driving simulation, traffic, camera
+- `vehicles.js`: the car catalogue, the procedural body and wheel generator, the picker's turntable preview, and `.glb` import
+- `scenery.js`: trees, traffic lights, bushes and grass along the route
+- `roads.js`: the drawn road: asphalt, lane markings, curbs, sidewalks, barriers, crosswalks
+- `offline.js`: US state list and the map style used for downloaded maps
+- `android/app/src/main/java/com/nightdrive/nav/offline/`: the state downloader (background service, resumable downloads) and the local tile server
+- `icon.svg`: app icon (the Android icon is the vector `android/app/src/main/res/drawable/ic_launcher_fg.xml`)
+- `scripts/build.mjs`: copies libraries into `vendor/` and assembles `www/` for Capacitor
+- `capacitor.config.json`, `android/`: the Android app project

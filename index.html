@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Nightdrive Nav</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#05070a">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <!-- Libraries are copied into vendor/ by `npm run vendor` so the app starts without a CDN. -->
+  <link rel="stylesheet" href="vendor/mapbox-gl.css">
+  <link rel="stylesheet" href="styles.css">
+  <script src="vendor/mapbox-gl.js"></script>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "./vendor/three/three.module.js",
+        "three/addons/": "./vendor/three/addons/",
+        "@capacitor/core": "./vendor/capacitor-core.js"
+      }
+    }
+  </script>
+</head>
+<body>
+<div id="app">
+  <div id="viewport">
+    <div id="map"></div>
+    <div id="shade"></div>
+
+    <!-- Left status column -->
+    <div id="status">
+      <div id="speed">0</div>
+      <div class="unit" id="speedUnit">MPH</div>
+      <div class="drive-mode">
+        <div class="ap" id="apLabel">Simulated drive</div>
+        <div class="sub" id="apSub">Demo route playback</div>
+      </div>
+      <div class="odo"><b id="odo">0.0 mi</b><span>This drive</span></div>
+      <div class="limit dim" id="limitSign"><small>SPEED<br>LIMIT</small><b id="limitVal">25</b></div>
+    </div>
+
+    <!-- Turn-by-turn -->
+    <div id="turn" class="hidden">
+      <div class="turn-ico" id="turnIco"></div>
+      <div class="turn-txt">
+        <div class="turn-dist" id="turnDist">—</div>
+        <div class="turn-road" id="turnRoad">—</div>
+        <div class="lanes hidden" id="turnLanes"></div>
+      </div>
+      <div class="then hidden" id="turnThen"><span>Then</span><i id="turnThenIco"></i></div>
+    </div>
+
+    <!-- Top strip -->
+    <div id="topright">
+      <span id="clock">--:--</span>
+      <svg class="bars" viewBox="0 0 24 24"><path d="M4 18v-2M9 18v-5M14 18v-8M19 18V6"/></svg>
+    </div>
+
+    <!-- Camera controls -->
+    <div id="camctl">
+      <button id="btnRecenter" title="Recenter (R)"><svg viewBox="0 0 24 24"><path d="M12 3l7 18-7-4-7 4z"/></svg></button>
+      <button id="btnCam" class="wide" title="Camera mode (C)"><svg viewBox="0 0 24 24"><path d="M3 8h3.5L8.5 5h7l2 3H21v11H3z"/><circle cx="12" cy="13" r="3.5"/></svg><span id="camLabel">Chase</span></button>
+      <button id="btnZoomIn" title="Zoom in (+)"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
+      <button id="btnZoomOut" title="Zoom out (−)"><svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
+      <div class="sep"></div>
+      <button id="btnPlay" title="Pause / resume (Space)"><svg viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></svg></button>
+      <button id="btnSpeed" title="Simulation speed">1×</button>
+    </div>
+
+    <!-- Bottom-left -->
+    <div id="bl">
+      <button class="pill" id="btnExplore" title="Free map (M)"><svg viewBox="0 0 24 24"><path d="M9 4L3 6v14l6-2 6 2 6-2V4l-6 2-6-2zM9 4v14M15 6v14"/></svg>Map</button>
+      <button class="pill icon" id="btnLight" title="Lighting (L)"><svg viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg></button>
+      <button class="pill icon" id="btnLocate" title="Use my location"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="1.5"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg></button>
+      <button class="pill icon" id="btnVoice" title="Voice guidance (V)"></button>
+      <button class="pill icon" id="btnSettings" title="Settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button>
+    </div>
+
+    <!-- Bottom cards -->
+    <div id="cards">
+      <div class="card trip" id="tripCard">
+        <div id="results" class="results hidden"></div>
+        <div id="tripIdle">
+          <div class="where" id="whereTitle">Where are you going?</div>
+          <label class="search">
+            <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></svg>
+            <input id="search" placeholder="Search a place or address" autocomplete="off" spellcheck="false" enterkeyhint="go">
+            <button id="searchX" class="x hidden" title="Cancel"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+          </label>
+          <div class="from"><i id="fromDot"></i>From <b id="fromName">locating you…</b></div>
+          <div class="chips" id="chips"></div>
+          <div class="cats" id="cats"></div>
+        </div>
+        <div id="tripActive" class="hidden">
+          <div class="eta-row">
+            <div class="eta-main" id="etaMain" title="Change destination">
+              <div class="eta" id="etaTime">--</div>
+              <div class="dest" id="destName">—</div>
+            </div>
+            <div class="eta-meta">
+              <div><span id="etaMin">—</span><span id="etaDist">—</span></div>
+              <div class="traffic-note" id="trafficNote"></div>
+            </div>
+          </div>
+          <div class="trip-actions">
+            <button id="btnOverview" class="ic" title="Overview and other routes"><svg viewBox="0 0 24 24"><path d="M12 21s6-5.3 6-11a6 6 0 0 0-12 0c0 5.7 6 11 6 11z"/><path d="M12 7v6M9 10h6"/></svg></button>
+            <button id="btnMode" class="mode"></button>
+            <button id="btnEnd" class="end">End</button>
+            <button id="btnMore" class="ic" title="More"><svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1" fill="currentColor"/><circle cx="12" cy="12" r="1" fill="currentColor"/><circle cx="19" cy="12" r="1" fill="currentColor"/></svg></button>
+          </div>
+          <div id="moreMenu" class="menu hidden">
+            <button id="mFind">Find along route</button>
+            <button id="mChange">Change destination</button>
+            <button id="mShare">Share ETA</button>
+            <button id="mReroute">Reroute from here</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Settings -->
+    <div id="settings" class="sheet hidden">
+      <div class="sheet-card">
+        <div class="sheet-head"><b>Settings</b><button id="setClose" class="x" title="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+        <div class="sheet-body">
+          <div class="row"><span>Your car <small id="carSummary"></small></span><button class="link" id="openCars">Change</button></div>
+          <div class="row"><span>Voice guidance</span><button class="tog" data-k="voice"></button></div>
+          <div class="row"><span>Units</span><div class="seg" data-k="units"><button data-v="mi">Miles</button><button data-v="km">Kilometers</button></div></div>
+          <div class="row"><span>Lighting</span><div class="seg" data-k="lighting"><button data-v="auto">Auto</button><button data-v="night">Night</button><button data-v="dusk">Dusk</button><button data-v="day">Day</button></div></div>
+          <div class="group">Routes</div>
+          <div class="row"><span>Avoid tolls</span><button class="tog" data-k="avoidTolls"></button></div>
+          <div class="row"><span>Avoid highways</span><button class="tog" data-k="avoidHighways"></button></div>
+          <div class="row"><span>Avoid ferries</span><button class="tog" data-k="avoidFerries"></button></div>
+          <div class="group">Map</div>
+          <div class="row"><span>Live traffic on the map</span><button class="tog" data-k="trafficMap"></button></div>
+          <div class="row"><span>Animated traffic cars</span><button class="tog" data-k="trafficCars"></button></div>
+          <div class="row"><span>Keep screen on while navigating</span><button class="tog" data-k="keepAwake"></button></div>
+          <div class="group">Offline maps</div>
+          <div class="row"><span>Map data</span><div class="seg" data-k="mapData"><button data-v="auto" title="Downloaded maps when there's no internet">Auto</button><button data-v="online">Online</button><button data-v="offline">Downloaded</button></div></div>
+          <div class="row"><span>Downloaded states <small id="offlineSummary"></small></span><button class="link" id="openOffline">Manage</button></div>
+          <div class="group">Saved places</div>
+          <div class="row"><span>Home <small id="homeName"></small></span><button class="link" id="setHome">Set</button></div>
+          <div class="row"><span>Work <small id="workName"></small></span><button class="link" id="setWork">Set</button></div>
+          <div class="row"><span>Recent destinations</span><button class="link" id="clearRecents">Clear</button></div>
+          <div class="group">Account</div>
+          <div class="row"><span>Mapbox token</span><button class="link danger" id="setToken">Change</button></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Car picker -->
+    <div id="carSheet" class="sheet hidden">
+      <div class="sheet-card car-card">
+        <div class="sheet-head"><b>Your car</b><button id="carClose" class="x" title="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+        <div class="sheet-body">
+          <div class="car-stage"><canvas id="carCanvas"></canvas><span class="car-hint">Drag to turn</span></div>
+          <div class="car-title"><b id="carName"></b><small id="carLike"></small></div>
+          <div class="swatches" id="carColors"></div>
+          <div class="car-grid" id="carList"></div>
+          <div class="group">Your own 3D model</div>
+          <p class="note">Import any car as a single .glb file (or a self-contained .gltf). It's sized to a real car and drives on the map. Wheels on imported models don't turn.</p>
+          <div class="row">
+            <span>Model file <small>.glb or .gltf</small></span>
+            <span class="car-actions">
+              <button class="link hidden" id="carRemove">Remove</button>
+              <button class="link hidden" id="carFlip">Turn around</button>
+              <button class="link primary" id="carImport">Import</button>
+            </span>
+            <input type="file" id="carFile" accept=".glb,.gltf,model/gltf-binary,model/gltf+json" hidden>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Offline maps -->
+    <div id="offlineSheet" class="sheet hidden">
+      <div class="sheet-card">
+        <div class="sheet-head"><b>Offline maps</b><button id="offClose" class="x" title="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+        <div class="sheet-body">
+          <p class="note">Download whole states to keep the map working without internet. Downloads keep going in the background, even with the screen off. Search and new routes still need a connection; a route you started online keeps guiding.</p>
+          <div class="off-storage" id="offStorage"></div>
+          <label class="search small">
+            <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></svg>
+            <input id="offFilter" placeholder="Find a state" autocomplete="off" spellcheck="false">
+          </label>
+          <div id="offList" class="off-list"></div>
+          <p class="note small">Map data © OpenStreetMap contributors, via Protomaps.</p>
+        </div>
+      </div>
+    </div>
+
+    <div id="toast"></div>
+    <div id="hint">Drag to orbit · Scroll to zoom · Right-click or long-press the map to drop a destination</div>
+  </div>
+</div>
+
+<!-- Token gate -->
+<div id="gate" class="hidden">
+  <form id="gateForm" class="gate-card">
+    <h1>Nightdrive Nav</h1>
+    <p>Paste a Mapbox public access token to load 3D map data. It is saved in this browser only.</p>
+    <input id="tokenInput" placeholder="pk.eyJ…" autocomplete="off" spellcheck="false">
+    <div id="gateMsg"></div>
+    <button type="submit">Start driving</button>
+    <button type="button" id="gateOffline" class="ghost hidden">Use downloaded maps only (no token)</button>
+    <a href="https://account.mapbox.com/access-tokens/" target="_blank" rel="noopener">Get a token at account.mapbox.com</a>
+  </form>
+</div>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>

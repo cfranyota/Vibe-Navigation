@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- soft glow -->
+    <path android:fillColor="#263E8BFF"
+        android:pathData="M54,24 A30,30 0 1,1 53.99,24 Z" />
+    <!-- road -->
+    <path android:fillColor="#00000000" android:strokeColor="#4D8FB4FF" android:strokeWidth="2"
+        android:pathData="M42,84 L50,40 M66,84 L58,40" />
+    <!-- chevron -->
+    <path android:fillColor="#3E8BFF"
+        android:pathData="M54,30 L73,76 L54,65 L35,76 Z" />
+    <path android:fillColor="#9CC4FF"
+        android:pathData="M54,30 L54,65 L35,76 Z" />
+</vector>

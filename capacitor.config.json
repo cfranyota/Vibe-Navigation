@@ -1,0 +1,11 @@
+{
+  "appId": "com.nightdrive.nav",
+  "appName": "Nightdrive Nav",
+  "webDir": "www",
+  "backgroundColor": "#05070a",
+  "android": {
+    "backgroundColor": "#05070a",
+    "allowMixedContent": false,
+    "webContentsDebuggingEnabled": true
+  }
+}
