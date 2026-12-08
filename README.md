@@ -110,6 +110,15 @@ The result is `NightdriveNav-debug.apk` in the project folder. (Gradle builds in
 
 To debug the app on a device, open `chrome://inspect` in desktop Chrome while it's connected.
 
+## Updates
+
+The Android app updates itself from this repository's GitHub releases. Every push to `main` runs `.github/workflows/release.yml`, which builds the APK and publishes it as release `build-N` (N is the number of commits, which is also the app's version code).
+
+The app checks for a newer release when it starts, every four hours and when you come back to it. With **Settings → Install updates automatically** on (the default) it downloads the new build and installs it, but not during a drive: it waits until the trip ends. **Check for updates** in the same section checks right away and shows the build you're on.
+
+- The first update shows Android's own **Update** screen (and, once, a switch to allow installs from this app). After that, updates install without a tap on Android 12 and later, and the app reopens on the new version.
+- Releases must be signed with the same key as the installed app. The workflow uses the `DEBUG_KEYSTORE_B64` repository secret, the base64 of the `debug.keystore` the tablet's copy was built with. A build signed with any other key won't install over it.
+
 ## Controls
 
 | Input | Action |
@@ -133,6 +142,7 @@ To debug the app on a device, open `chrome://inspect` in desktop Chrome while it
 - `app.js`: map, routing (Directions API), search (Search Box API), driving simulation, traffic, camera
 - `vehicles.js`: the car catalogue, the procedural body and wheel generator, the picker's turntable preview, and `.glb` import
 - `scenery.js`: trees, traffic lights, bushes and grass along the route
+- `updater.js`: checks GitHub for a newer build and installs it (native side: `android/.../update/`)
 - `roads.js`: the drawn road: asphalt, lane markings, curbs, sidewalks, barriers, crosswalks
 - `offline.js`: US state list and the map style used for downloaded maps
 - `android/app/src/main/java/com/nightdrive/nav/offline/`: the state downloader (background service, resumable downloads) and the local tile server

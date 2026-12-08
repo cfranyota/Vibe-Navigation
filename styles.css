@@ -292,3 +292,6 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .car-tile b { font-size: 13px; padding: 0 2px; }
 .car-tile small { font-size: 11px; color: var(--muted); padding: 0 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .car-actions { display: flex !important; flex-direction: row !important; gap: 4px; flex: none; }
+
+/* Settings that only apply inside the Android app. */
+body:not(.native) .native-only { display: none; }

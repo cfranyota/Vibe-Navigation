@@ -3,6 +3,7 @@ import { Capacitor, registerPlugin } from '@capacitor/core';
 import { buildVehicle, prepareVehicle, loadCustomModel, studioEnvironment, CARS, CAR_COLORS, CAR_BY_ID, DEFAULT_CAR, CarPreview } from './vehicles.js';
 import { Scenery, signalPhase, forceGreen } from './scenery.js';
 import { addRoadLayers, roadFeatures, roadEmpty, roadside } from './roads.js';
+import { startUpdater, describeUpdate, UPDATES_SUPPORTED } from './updater.js';
 import { OFFLINE_SUPPORTED, OfflineMaps, STATES, statesAt, fmtBytes, offlineStyle } from './offline.js';
 
 // Inside the Android app (Capacitor) these native plugins replace the browser APIs
@@ -82,6 +83,7 @@ const DEFAULT_SETTINGS = {
   voice: true, units: 'mi', lighting: 'night',
   avoidTolls: false, avoidHighways: false, avoidFerries: false,
   trafficMap: true, trafficCars: true, keepAwake: true, home: null, work: null,
+  autoUpdate: true,  // install new builds from GitHub by themselves (Android app)
   mapData: 'auto',   // auto: downloaded maps when there's no internet; or always 'online' / 'offline'
   carModel: DEFAULT_CAR, carColor: 'pearl', customName: '', customFlip: false,
 };
@@ -689,6 +691,7 @@ async function boot() {
   bindOffline();
   bindCars();
   bindCameraInput();
+  startAppUpdates();
   setInterval(tickClock, 1000); tickClock();
   requestAnimationFrame(loop);
 }
@@ -2806,6 +2809,19 @@ function bindBackButton() {
     } else Native.app.minimizeApp();
   });
   document.body.classList.add('native');
+}
+
+// Updates from the GitHub releases: automatic unless turned off, and never mid-drive.
+let updater = null;
+function startAppUpdates() {
+  if (!UPDATES_SUPPORTED) return;
+  updater = startUpdater({
+    busy: () => !!trip,
+    auto: () => settings.autoUpdate,
+    toast,
+    onState: (s) => { $('appVersion').textContent = describeUpdate(s); },
+  });
+  $('checkUpdate').onclick = () => updater.check(true);
 }
 
 /* ───────────────────────── UI wiring ───────────────────────── */

@@ -1,0 +1,63 @@
+# Builds the Android app on every push to main and publishes it as release "build-N"
+# (N = number of commits, also the app's versionCode). The app checks the latest release
+# and updates itself.
+#
+# Signing: the APK must be signed with the same key as the copy on the tablet, or Android
+# refuses the update. The key is the repository secret DEBUG_KEYSTORE_B64 (base64 of the
+# debug.keystore the tablet's first install was built with).
+name: Release
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0          # the build number counts commits
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Signing key
+        env:
+          KEYSTORE: ${{ secrets.DEBUG_KEYSTORE_B64 }}
+        run: |
+          if [ -z "$KEYSTORE" ]; then echo "::error::Add the DEBUG_KEYSTORE_B64 secret"; exit 1; fi
+          mkdir -p ~/.android
+          echo "$KEYSTORE" | base64 -d > ~/.android/debug.keystore
+
+      - name: Build
+        run: |
+          echo "VN_BUILD=$(git rev-list --count HEAD)" >> "$GITHUB_ENV"
+          npm ci
+          npm run apk
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="build-$VN_BUILD"
+          if gh release view "$TAG" >/dev/null 2>&1; then echo "$TAG already published"; exit 0; fi
+          cp NightdriveNav-debug.apk VibeNavigation.apk
+          git log -1 --format='%s%n%n%b' > notes.txt
+          gh release create "$TAG" VibeNavigation.apk --title "Build $VN_BUILD" --notes-file notes.txt --target "$GITHUB_SHA"

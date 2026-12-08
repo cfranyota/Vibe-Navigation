@@ -9,12 +9,14 @@ import androidx.core.view.WindowInsetsControllerCompat;
 import com.getcapacitor.BridgeActivity;
 import com.nightdrive.nav.offline.OfflineMapsPlugin;
 import com.nightdrive.nav.offline.OfflineWebViewClient;
+import com.nightdrive.nav.update.AppUpdaterPlugin;
 
 public class MainActivity extends BridgeActivity {
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(OfflineMapsPlugin.class);
+        registerPlugin(AppUpdaterPlugin.class);
         super.onCreate(savedInstanceState);
         // Serve downloaded offline map tiles to the web map.
         bridge.setWebViewClient(new OfflineWebViewClient(bridge));
