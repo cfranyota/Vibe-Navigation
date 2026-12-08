@@ -1,0 +1,83 @@
+// openpilot telemetry parsing (perception.js) and automatic graphics quality (quality.js).
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { parseFrame, PerceptionFeed, STALE_MS } from '../perception.js';
+import { AutoQuality, QUALITY } from '../quality.js';
+import { classify } from '../weather.js';
+
+test('openpilot radarState leads become right-positive leads; inactive ones are dropped', () => {
+  const f = parseFrame({
+    radarState: {
+      leadOne: { dRel: 24.5, yRel: 0.6, vRel: -2, vLead: 11, status: true, modelProb: 0.9 },
+      leadTwo: { dRel: 60, yRel: 0, vRel: 0, vLead: 13, status: false, modelProb: 0.4 },
+    },
+    modelV2: { laneLines: [{ y: [-5.4] }, { y: [-1.8] }, { y: [1.7] }, { y: [5.3] }], laneLineProbs: [0.2, 0.9, 0.95, 0.1] },
+    carState: { vEgo: 13 },
+  }, 1000);
+  assert.equal(f.t, 1000);
+  assert.equal(f.vEgo, 13);
+  assert.equal(f.leads.length, 1);
+  assert.deepEqual(f.leads[0], { id: 'one', dRel: 24.5, side: -0.6, vRel: -2, vLead: 11, prob: 0.9 });
+  assert.deepEqual(f.laneLines.map((l) => l.y), [-5.4, -1.8, 1.7, 5.3]);
+});
+
+test('a lead without vLead gets one from our speed', () => {
+  const f = parseFrame({ radarState: { leadOne: { dRel: 10, yRel: 0, vRel: -3, status: true } }, carState: { vEgo: 10 } });
+  assert.equal(f.leads[0].vLead, 7);
+});
+
+test('neutral frames pass through; junk is rejected', () => {
+  const f = parseFrame({ leads: [{ dRel: 12, side: 0.3, vRel: 1 }, { dRel: -4 }], vEgo: 9 }, 5);
+  assert.equal(f.leads.length, 1);
+  assert.equal(f.leads[0].side, 0.3);
+  assert.equal(parseFrame(null), null);
+  assert.equal(parseFrame('nope'), null);
+  assert.equal(parseFrame({ something: 1 }), null);
+});
+
+test('the feed goes stale and hands back to simulated traffic', () => {
+  const statuses = [];
+  const feed = new PerceptionFeed({ onStatus: (s) => statuses.push(s) });
+  feed.frame = parseFrame({ leads: [{ dRel: 20 }] }, 10_000);
+  feed.state = 'live';
+  assert.ok(feed.latest(10_000 + STALE_MS - 1));
+  assert.equal(feed.latest(10_000 + STALE_MS + 1), null);
+  assert.deepEqual(statuses, ['lost']);
+});
+
+test('auto quality: ignores the warm-up and short spikes, steps down on sustained slow frames', () => {
+  const q = new AutoQuality('high', { window: 1, warmup: 2 });
+  const run = (sec, dt) => { let out = null; for (let t = 0; t < sec; t += dt) out = q.sample(dt) ?? out; return out; };
+  assert.equal(run(2, 0.1), null, 'warm-up frames are not judged');
+  // Mostly fast frames with a burst of slow ones (tiles loading): the median stays fast.
+  for (let i = 0; i < 5; i++) { for (let k = 0; k < 40; k++) q.sample(0.016); for (let k = 0; k < 10; k++) q.sample(0.05); }
+  assert.equal(q.level, 'high');
+  assert.equal(run(3.5, 0.04), 'medium', 'three slow windows step down');
+});
+
+test('auto quality: steps back up after a long run of fast frames, not on low battery', () => {
+  const q = new AutoQuality('low', { window: 1, warmup: 0, upAfter: 5 });
+  let changed = null;
+  for (let t = 0; t < 7; t += 0.016) changed = q.sample(0.016) ?? changed;
+  assert.equal(changed, 'medium');
+  const b = new AutoQuality('high', { warmup: 0 });
+  assert.equal(b.setBattery(0.15, false), 'low');
+  for (let t = 0; t < 120; t += 0.016) b.sample(0.016);
+  assert.equal(b.level, 'low', 'stays low while the battery is low');
+  assert.equal(new AutoQuality('high').setBattery(0.15, true), null, 'charging is fine');
+});
+
+test('presets get lighter from high to low', () => {
+  assert.ok(QUALITY.low.cars < QUALITY.medium.cars && QUALITY.medium.cars < QUALITY.high.cars);
+  assert.ok(QUALITY.low.fps < QUALITY.high.fps && QUALITY.low.pixelRatio < QUALITY.high.pixelRatio);
+  assert.equal(QUALITY.low.particles, false);
+});
+
+test('weather codes → rain, snow, fog or clear', () => {
+  assert.equal(classify({ weather_code: 0 }).kind, 'clear');
+  assert.equal(classify({ weather_code: 63, precipitation: 2 }).kind, 'rain');
+  assert.ok(classify({ weather_code: 65 }).intensity > classify({ weather_code: 51 }).intensity, 'heavy rain over drizzle');
+  assert.equal(classify({ weather_code: 73 }).kind, 'snow');
+  assert.equal(classify({ weather_code: 45 }).kind, 'fog');
+  assert.equal(classify({ weather_code: 2, precipitation: 0.4 }).wet, true, 'falling rain wets the road even under a "cloudy" code');
+});

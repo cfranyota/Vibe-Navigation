@@ -9,3 +9,4 @@ android/local.properties
 vendor/
 .claude/
 .DS_Store
+__pycache__/

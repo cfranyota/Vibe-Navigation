@@ -10,6 +10,7 @@ const R_EARTH = 6371008.8;
 const VIEW_RADIUS = 520;          // metres around the car that get scenery
 const MAX_TREES_PER_KIND = 420;
 const MAX_SIGNALS = 10;
+const MAX_SIGNS = 24;            // stop / yield signs in view
 const GREEN_RADIUS = 240;         // metres around the car that get bushes and grass
 const GREEN_CELL = 3.2;           // one plant at most per cell of this size
 const MAX_BUSHES = 700;
@@ -295,6 +296,27 @@ function buildSignalPole(shared) {
 
 /* ───────────────────────── scenery ───────────────────────── */
 
+// A sign face printed on a canvas: a red STOP octagon, or a red-rimmed YIELD triangle.
+const signTextures = {};
+function signTexture(kind) {
+  if (signTextures[kind]) return signTextures[kind];
+  const c = document.createElement('canvas'); c.width = c.height = 128;
+  const x = c.getContext('2d');
+  const poly = (pts) => { x.beginPath(); pts.forEach(([a, b], i) => (i ? x.lineTo(a, b) : x.moveTo(a, b))); x.closePath(); };
+  if (kind === 'stop') {
+    const oct = (r) => Array.from({ length: 8 }, (_, i) => [64 + r * Math.cos((i + 0.5) * Math.PI / 4), 64 + r * Math.sin((i + 0.5) * Math.PI / 4)]);
+    x.fillStyle = '#fff'; poly(oct(63)); x.fill();
+    x.fillStyle = '#c3141c'; poly(oct(57)); x.fill();
+    x.fillStyle = '#fff'; x.font = 'bold 38px Arial, sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle';
+    x.fillText('STOP', 64, 66);
+  } else {
+    x.fillStyle = '#c3141c'; poly([[4, 12], [124, 12], [64, 120]]); x.fill();
+    x.fillStyle = '#fff'; poly([[30, 26], [98, 26], [64, 90]]); x.fill();
+  }
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
+  return (signTextures[kind] = t);
+}
+
 export class Scenery {
   constructor() {
     this.object = new THREE.Group();
@@ -306,6 +328,8 @@ export class Scenery {
     this.greenKey = '';
     this.greenAt = null;   // where bushes and grass were last scattered
     this.avoid = null;     // grid of route samples: no plants on the road or sidewalk
+    this.signs = [];       // { ll, h, kind: 'stop' | 'yield' } road signs facing traffic heading h
+    this.detail = 1;       // share of plants and trees drawn (graphics quality)
 
     const leafMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92, metalness: 0, side: THREE.DoubleSide });
     this.treeMeshes = {};
@@ -344,6 +368,19 @@ export class Scenery {
     this.plants = new THREE.Group();
     this.plants.add(...this.bushMeshes, this.tuftMesh);
     this.object.add(this.plants);
+
+    // Stop and yield signs: a post and a printed face (instanced; a handful in view).
+    const post = new THREE.CylinderGeometry(0.035, 0.035, 2.1, 6).rotateX(Math.PI / 2).translate(0, 0, 1.05);
+    this.signPosts = new THREE.InstancedMesh(post, shared.metal, MAX_SIGNS);
+    const face = new THREE.PlaneGeometry(0.76, 0.76).rotateX(Math.PI / 2).translate(0, -0.05, 2.35);
+    const back = new THREE.PlaneGeometry(0.7, 0.7).rotateX(-Math.PI / 2).translate(0, -0.045, 2.35);
+    this.signFaces = {};
+    for (const kind of ['stop', 'yield']) {
+      const mat = new THREE.MeshStandardMaterial({ map: signTexture(kind), transparent: true, alphaTest: 0.5, roughness: 0.5, emissive: 0xffffff, emissiveMap: signTexture(kind), emissiveIntensity: 0.25 });
+      this.signFaces[kind] = new THREE.InstancedMesh(face, mat, MAX_SIGNS);
+    }
+    this.signBacks = new THREE.InstancedMesh(back, new THREE.MeshStandardMaterial({ color: 0x8a8d92, roughness: 0.6, metalness: 0.5 }), MAX_SIGNS);
+    for (const m of [this.signPosts, this.signBacks, ...Object.values(this.signFaces)]) { m.count = 0; m.frustumCulled = false; this.object.add(m); }
 
     this.poles = [];
     for (let i = 0; i < MAX_SIGNALS * 2; i++) {
@@ -437,6 +474,20 @@ export class Scenery {
     return this.signals;
   }
 
+  /** Road signs along the route: [{ ll, h, kind }] (kind 'stop' or 'yield', h the traffic's heading). */
+  setSigns(list) {
+    this.signs = list;
+    this.lastRebuild = { ll: null, t: 0 };
+  }
+
+  /** Graphics quality: share (0…1) of trees, bushes and grass tufts drawn. */
+  setDetail(f) {
+    if (f === this.detail) return;
+    this.detail = f;
+    this.greenAt = null;
+    this.lastRebuild = { ll: null, t: 0 };
+  }
+
   /** Green areas (parks, grass, woods) from the map: arrays of [lon, lat] rings. */
   setGreen(polys) {
     const key = polys.length + ':' + polys.slice(0, 6).map((p) => p[0]?.[0]?.join()).join('|');
@@ -473,6 +524,7 @@ export class Scenery {
     const m = new THREE.Matrix4(), q = new THREE.Quaternion(), v = new THREE.Vector3(), sc = new THREE.Vector3(), zAxis = new THREE.Vector3(0, 0, 1);
     const nb = [0, 0];
     let nt = 0;
+    const maxB = Math.round(MAX_BUSHES * this.detail), maxT = Math.round(MAX_TUFTS * this.detail * this.detail);
     if (polys.length) {
       const C = GREEN_CELL;
       for (let gx = Math.floor((cx - R) / C); gx <= Math.ceil((cx + R) / C); gx++) {
@@ -488,10 +540,10 @@ export class Scenery {
           v.set(x + ox, y + oy, 0);
           if (r < 0.13) {
             const k = r < 0.065 ? 0 : 1;
-            if (nb[k] >= MAX_BUSHES) continue;
+            if (nb[k] >= maxB) continue;
             m.compose(v, q, sc.set(s, s, s * (0.8 + hash(gx, gy * 3) * 0.5)));
             this.bushMeshes[k].setMatrixAt(nb[k]++, m);
-          } else if (nt < MAX_TUFTS && (x - cx) ** 2 + (y - cy) ** 2 < TUFT_RADIUS * TUFT_RADIUS) {
+          } else if (nt < maxT && (x - cx) ** 2 + (y - cy) ** 2 < TUFT_RADIUS * TUFT_RADIUS) {
             m.compose(v, q, sc.set(s, s, s));
             this.tuftMesh.setMatrixAt(nt++, m);
           }
@@ -506,6 +558,8 @@ export class Scenery {
   clear() {
     this.trees = [];
     this.signals = [];
+    this.signs = [];
+    for (const m of [this.signPosts, this.signBacks, ...Object.values(this.signFaces)]) m.count = 0;
     this.avoid = null;
     for (const m of Object.values(this.treeMeshes)) m.count = 0;
     for (const p of this.poles) p.object.visible = false;
@@ -517,9 +571,10 @@ export class Scenery {
     const m = new THREE.Matrix4(), q = new THREE.Quaternion(), v = new THREE.Vector3(), sc = new THREE.Vector3();
     const zAxis = new THREE.Vector3(0, 0, 1);
     const counts = Object.fromEntries(TREE_KINDS.map((k) => [k, 0]));
+    const treeR = VIEW_RADIUS * (0.55 + 0.45 * this.detail);
     for (const t of this.trees) {
       const [x, y] = toXY(t.ll, this.anchor);
-      if (x * x + y * y > VIEW_RADIUS * VIEW_RADIUS) continue;
+      if (x * x + y * y > treeR * treeR) continue;
       const mesh = this.treeMeshes[t.kind];
       const n = counts[t.kind];
       if (n >= MAX_TREES_PER_KIND) continue;
@@ -532,6 +587,23 @@ export class Scenery {
       this.treeMeshes[k].count = counts[k];
       this.treeMeshes[k].instanceMatrix.needsUpdate = true;
     }
+
+    // Stop / yield signs: nearest first.
+    const sc1 = sc.set(1, 1, 1);
+    const signs = this.signs.map((g) => ({ g, xy: toXY(g.ll, this.anchor) }))
+      .filter((o) => o.xy[0] ** 2 + o.xy[1] ** 2 < (VIEW_RADIUS * 0.6) ** 2)
+      .sort((a, b) => a.xy[0] ** 2 + a.xy[1] ** 2 - (b.xy[0] ** 2 + b.xy[1] ** 2)).slice(0, MAX_SIGNS);
+    const nf = { stop: 0, yield: 0 };
+    signs.forEach(({ g, xy }, i) => {
+      q.setFromAxisAngle(zAxis, -g.h);
+      m.compose(v.set(xy[0], xy[1], 0), q, sc1);
+      this.signPosts.setMatrixAt(i, m);
+      this.signBacks.setMatrixAt(i, m);
+      this.signFaces[g.kind].setMatrixAt(nf[g.kind]++, m);
+    });
+    this.signPosts.count = this.signBacks.count = signs.length;
+    for (const k in this.signFaces) { this.signFaces[k].count = nf[k]; this.signFaces[k].instanceMatrix.needsUpdate = true; }
+    this.signPosts.instanceMatrix.needsUpdate = this.signBacks.instanceMatrix.needsUpdate = true;
 
     // Two poles per signal: far-right for our direction, and one for oncoming traffic.
     const near = this.signals
@@ -561,7 +633,7 @@ export class Scenery {
   update(carLL, o, s, time) {
     const lr = this.lastRebuild;
     const moved = !lr.ll || Math.hypot(...toXY(carLL, lr.ll)) > 40;
-    if ((this.trees.length || this.signals.length || this.green.length) && (moved || time - lr.t > 2)) {
+    if ((this.trees.length || this.signals.length || this.signs.length || this.green.length) && (moved || time - lr.t > 2)) {
       this.rebuild(carLL);
       this.lastRebuild = { ll: carLL.slice(), t: time };
     }

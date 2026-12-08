@@ -10,7 +10,8 @@
     "sync": "node scripts/build.mjs && cap sync android",
     "apk": "node scripts/build.mjs && cap sync android && cd android && ./gradlew assembleDebug && cp ~/.cache/nightdrive-nav-build/app/outputs/apk/debug/app-debug.apk ../NightdriveNav-debug.apk",
     "serve": "python3 -m http.server 8765 --bind 127.0.0.1",
-    "install-tablet": "adb install -r NightdriveNav-debug.apk"
+    "install-tablet": "adb install -r NightdriveNav-debug.apk",
+    "test": "node --test test/"
   },
   "dependencies": {
     "@capacitor-community/keep-awake": "7.1.0",

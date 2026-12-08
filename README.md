@@ -16,6 +16,14 @@ python3 -m http.server 8765 --bind 127.0.0.1
 Open http://localhost:8765 and paste a Mapbox public token (`pk.…`). It is saved in localStorage.
 You can also pass it once as `?token=pk.…`.
 
+What you need to supply:
+
+- **A Mapbox public token** (required). The default public scopes are enough: it's used for map tiles, Directions with live traffic, Search, Isochrone and the traffic tiles.
+- **Nothing for weather.** Open-Meteo needs no key. Set Weather to Clear to stop the requests.
+- **A comma device running `tools/openpilot_bridge.py`** (optional). Without it, all traffic is simulated.
+
+Run the tests with `npm test` (Node 18 or newer).
+
 ## Navigating
 
 The app asks for your location on start. Type where you're going in **Where are you going?** (Enter takes the top match), pick a quick place, or long-press the map to drop a pin. The route first shows from high up with its time, distance and any alternates; tap **Go** (or press Enter) and the camera flies down behind the car into the street view and navigation starts. **Cancel** drops the preview. Once you're under way, the app follows your GPS. **Simulate** on the trip card previews the drive along the route; **Live GPS** goes back to following you.
@@ -65,6 +73,29 @@ Traffic follows the rules of the road:
 - **Turns.** Cars turn right only from the right lane and left only from the left lane. Left turns yield to oncoming traffic.
 - **Where your route turns, traffic doesn't have to.** At each junction where the route leaves the road, cars in the turning lane may follow you round the corner. Cars in other lanes carry straight on down the road they're on (or turn the other way from the lane on that side). Oncoming cars crossing the junction wait while you're in it.
 - **Speed and lights.** Nobody exceeds the speed limit. Cars stop for red lights and keep a safe following distance.
+- **Stop and yield signs.** Where Directions marks a stop sign on your approach, cars heading your way (and your car in a simulated drive) come to a full stop at the line, wait a moment, then go. At a yield sign they slow right down.
+
+### How busy traffic is
+
+How many cars there are, how close they follow and how fast they go comes from Mapbox's live traffic data (`traffic-density.js`):
+
+- The route is requested with `congestion_numeric`, `congestion` and `speed` annotations (live traffic, `driving-traffic` profile). Every 2 seconds the app averages the congestion over the next ~400 m of road. Where the route has no data, it reads the `mapbox-traffic-v1` tiles the map already shows around the car.
+- Light traffic: a few cars, ~95 m apart in each lane, at the speed limit. Heavy or stopped traffic: many cars, about 10 m apart nose to nose, following closer and crawling. Each stretch of road gets its own speed, blended over ~120 m so cars slow down into a jam instead of jumping.
+- Mapbox's average speed includes time spent waiting at lights, which the simulation already models, so it only fine-tunes the congestion level.
+- With no data at all it falls back to light traffic, like before.
+
+Tunables are in `DENSITY` at the top of `traffic-density.js` (spacing in free flow and in a jam, following gaps, the stretch of road covered, the no-data default) and in `QUALITY` in `quality.js` (most cars on screen per preset).
+
+### comma / openpilot
+
+The traffic simulation is kept separate from real perception (`perception.js`). If you drive with a comma device, the app can show what openpilot actually sees:
+
+1. Copy `tools/openpilot_bridge.py` to the comma device and run it there over SSH: `python3 openpilot_bridge.py`. It reads openpilot's `radarState`, `modelV2` and `carState` and streams them at 10 Hz on port 8089. It needs only Python's standard library and openpilot's own `cereal`.
+2. In the app: Settings → **comma / openpilot** → **Connect**, and enter the stream URL, e.g. `http://192.168.43.1:8089/stream` (the comma's own hotspot address; use the device's IP on whatever network the tablet and the comma share).
+
+While the stream is live, up to two lead cars openpilot tracks are drawn as silver sedans with a cyan ring, at the distance and lateral offset it reports, and no simulated car is placed in your lane ahead. Simulated cars still fill the other lanes and oncoming traffic. The status column shows "openpilot · 60 ft". If the stream goes quiet for 1.5 seconds, the app falls back to simulated traffic only. Lane lines and your speed from openpilot are read too but not drawn yet (the road comes from the map). To try it without a comma: `python3 tools/openpilot_bridge.py --demo` on any computer, then connect to `http://<that computer's IP>:8089/stream`.
+
+The bridge speaks plain HTTP on the local network, so the Android app allows cleartext and mixed content for it.
 
 Your car does the same in a simulated drive. It cruises in the right lane (a middle lane on big freeways) and moves over well before each exit or turn, with the blinker on. The blue route line shows which lane it will use.
 
@@ -77,7 +108,19 @@ One-way city streets are recognised where the route turns onto them; a one-way s
 - **Smooth turns.** The route is smoothed before anyone drives it: corners at intersections become tight arcs and long sweeping curves lose the kinks from the map data, so cars steer through turns instead of pivoting.
 - **Greenery.** Parks, lawns, gardens, woods, cemeteries and golf courses from the map data are tinted green and planted with bushes and grass tufts near the route (online and with downloaded maps), kept off the road and sidewalks.
 - **Trees** line the route on both sides (in California 70% are palms; elsewhere palms in the south, conifers in the north), kept clear of intersections and motorways. Online, Mapbox's own 3D trees show as well.
+- **Lane arrows** are painted in each lane before junctions, from the lane data Directions gives for your approach (left, straight, right, slight and sharp turns, U-turns, and combinations), two per lane where there's room. Where the road has fewer lanes than Directions lists (a left-turn pocket on a two-way street), the leftmost lane gets the pocket's arrow too.
+- **Stop lines** at stop signs, **yield teeth** at yield signs, and **railroad crossing** markings (stop line and an X in each lane) at real grade crossings. Tram and cable car tracks crossing at junctions get no railroad markings. Stop and yield signs stand on the right-hand curb.
+- **Medians.** Divided roads are mapped as two one-way roads with the same name. Where the other half runs the opposite way just left of yours, the gap between them is drawn as a planted median with curbs (online map data).
+- **Crosswalks** are painted as zebra stripes wherever the map has a pedestrian crossing, and **bridges** get low parapet walls, on every street around you.
 - **Traffic lights** stand at every intersection the route marks as signalled, with working red, amber and green lights. In a simulated drive your car and traffic stop for red and go on green; a long red changes after a few seconds so the preview keeps moving. With live GPS the next light follows how you drive: slow down to stop for it and it turns amber, then red; drive up to it at speed, or pull away from it, and it turns green. Traffic around you obeys it too. (The app can't know the real signal timing, so it mirrors you instead.)
+
+## Look and feel
+
+- **Chase camera.** The camera aims a little down the road, so it swings into a bend just before the car does, and follows on a smooth spring instead of a lag. At speed it pulls back (about 1.5× further at 60 mph) to show more road. In a turn it slides toward the inside of the bend, so the car drifts toward the outside of the screen, like a game camera. Mapbox's camera can't roll, so there is no tilted horizon; that also keeps the view steady for glancing.
+- **Time of day.** Lighting follows the sun at your position (Settings → Lighting → Auto), or pick Night, Dusk or Day.
+- **Weather.** Settings → **Weather**: Live uses [Open-Meteo](https://open-meteo.com) (free, no key) with your position rounded to about 1 km, once every 10 minutes. Rain and snow fall on the map (Mapbox's rain and snow effects) and roads look wet: darker asphalt, and at night headlights and tail lights reflect on the road, brighter when cars brake. Roads stay wet for 40 minutes after rain stops. Clear, Rain and Snow force a look.
+- **Glanceable at speed.** Falling rain and snow fade out between about 18 and 36 mph and are off above that; wet roads stay. Rain and snow never darken the edges of the screen and keep the middle clear.
+- **Graphics quality.** Settings → **Graphics**: Low, Medium, High, or Auto. Presets cap the frame rate (30 / 45 / 60 fps), the traffic (6 / 11 / 16 cars), the share of bushes, grass and trees, rain and snow, wet-road reflections, and the render resolution (applies the next time the app starts). Auto starts at Medium, watches the median frame time, steps down after about 18 seconds of slow frames (which also catches a phone that's heating up) and back up after 30 seconds of fast ones, and drops to Low on battery below 20%.
 
 ## Offline maps
 
@@ -153,7 +196,14 @@ The app checks for a newer release when it starts, every four hours and when you
 - `scenery.js`: trees, traffic lights, bushes and grass along the route
 - `drivetime.js`: the drive-time colour map (Mapbox Isochrone API, live traffic)
 - `updater.js`: checks GitHub for a newer build and installs it (native side: `android/.../update/`)
-- `roads.js`: the drawn road: asphalt, lane markings, curbs, sidewalks, barriers, crosswalks
+- `roads.js`: the drawn road: asphalt, lane markings, lane arrows, stop lines, medians, curbs, sidewalks, barriers, crosswalks
+- `lanes.js`: the lane model (lane counts, positions, our lane plan) and the arrows, signs and medians, from Directions and map data
+- `traffic-density.js`: live traffic → how many simulated cars, how far apart, how fast
+- `perception.js`: openpilot telemetry (lead cars, lane lines), kept separate from the simulation
+- `weather.js`: live weather (Open-Meteo) for rain, snow and wet roads
+- `quality.js`: graphics presets and automatic quality
+- `tools/openpilot_bridge.py`: runs on the comma device and streams openpilot's view to the app
+- `test/`: tests for the lane model, road geometry, traffic density, telemetry parsing and auto quality (`npm test`)
 - `offline.js`: US state list and the map style used for downloaded maps
 - `android/app/src/main/java/com/nightdrive/nav/offline/`: the state downloader (background service, resumable downloads) and the local tile server
 - `icon.svg`: app icon (the Android icon is the vector `android/app/src/main/res/drawable/ic_launcher_fg.xml`)

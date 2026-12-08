@@ -2,9 +2,14 @@ import * as THREE from 'three';
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import { buildVehicle, prepareVehicle, loadCustomModel, studioEnvironment, CARS, CAR_COLORS, CAR_BY_ID, DEFAULT_CAR, CarPreview } from './vehicles.js';
 import { Scenery, signalPhase, forceGreen, holdSignal } from './scenery.js';
-import { addRoadLayers, addCityRoadLayers, roadFeatures, roadEmpty, roadside } from './roads.js';
+import { addRoadLayers, addCityRoadLayers, roadFeatures, roadEmpty, roadside, roadWidth, SIGN_STOP } from './roads.js';
 import { startUpdater, describeUpdate, UPDATES_SUPPORTED } from './updater.js';
 import { addDriveTimeLayers, DriveTime } from './drivetime.js';
+import { LANE, ONCOMING_LANE, LANE_W, TURNISH, boxBlur, projectNear, buildLanes, laneArrows, trafficControls, medianRuns } from './lanes.js';
+import { flowProfile, congestionAhead, densityFor, levelName, LEVEL_VALUE, DENSITY } from './traffic-density.js';
+import { PerceptionFeed } from './perception.js';
+import { Weather, FORCED } from './weather.js';
+import { QUALITY, AutoQuality, MAX_CARS } from './quality.js';
 import { OFFLINE_SUPPORTED, OfflineMaps, STATES, statesAt, fmtBytes, offlineStyle } from './offline.js';
 
 // Inside the Android app (Capacitor) these native plugins replace the browser APIs
@@ -21,7 +26,6 @@ const Native = NATIVE ? {
 const DEG = Math.PI / 180;
 const R_EARTH = 6371008.8;
 const MS_TO_MPH = 2.236936;
-const LANE = 1.7;                       // metres right of the road centreline
 const DEFAULT_LIMIT = 25 / MS_TO_MPH;
 const START = [-122.405769, 37.790547]; // Bush St at Grant Ave, San Francisco (eastbound)
 const START_HEADING = 81 * Math.PI / 180;
@@ -64,7 +68,7 @@ const PAINT_FOR = {
   gt: [['red', 4], ['silver', 2], ['black', 2], ['blue', 2], ['pearl', 1]],
   sports: [['red', 4], ['yellow', 1], ['black', 2], ['pearl', 2], ['blue', 2], ['silver', 1], ['orange', 1]],
 };
-const NPC_COUNT = 8;
+const NPC_COUNT = MAX_CARS;   // pool size; how many are on the road comes from live traffic (traffic-density.js)
 const weighted = (list) => {
   let r = Math.random() * list.reduce((t, [, w]) => t + w, 0);
   for (const [k, w] of list) if ((r -= w) <= 0) return k;
@@ -89,6 +93,9 @@ const DEFAULT_SETTINGS = {
   autoUpdate: true,  // install new builds from GitHub by themselves (Android app)
   mapData: 'auto',   // auto: downloaded maps when there's no internet; or always 'online' / 'offline'
   carModel: DEFAULT_CAR, carColor: 'pearl', customName: '', customFlip: false,
+  quality: 'auto',   // graphics: auto (watches frame rate and battery) | low | medium | high
+  weather: 'live',   // live (Open-Meteo, position rounded to ~1 km) | clear | rain | snow
+  perceptionUrl: '', // openpilot bridge stream, e.g. http://192.168.43.1:8089/stream (tools/openpilot_bridge.py)
 };
 const OFFLINE_ONLY_KEY = 'nd_offline_only';
 const settings = (() => {
@@ -290,6 +297,20 @@ let scenery = null;
 let driveTime = null;  // drive-time colour bands (drivetime.js), online only
 let sceneClock = 0;   // seconds; drives the traffic-light cycle (runs with the simulation)
 
+// Graphics quality (quality.js): a fixed preset, or picked by itself from frame rate and battery.
+const autoQuality = new AutoQuality('medium');
+const qualityLevel = () => (settings.quality === 'auto' ? autoQuality.level : settings.quality);
+const Q = () => QUALITY[qualityLevel()] || QUALITY.medium;
+
+// How busy traffic is around the car right now (traffic-density.js), refreshed every 2 s.
+const flow = { congestion: null, level: 'unknown', source: 'none', count: 6, spacing: 60, gap: 9, oncoming: 2 };
+
+// Real perception (perception.js): openpilot's view when a comma device is streaming.
+// Simulated traffic fills in everything it doesn't cover, and all of it when it's off.
+const feed = new PerceptionFeed({ onStatus: perceptionStatus });
+let weather = null;      // weather.js, set at boot
+let weatherNow = FORCED.clear;
+
 /* ───────────────────────── 3D vehicle layer (three.js) ───────────────────────── */
 const vehicleLayer = {
   id: 'nd-vehicles',
@@ -324,8 +345,10 @@ const vehicleLayer = {
     if (trip?.road) {
       trip.signals = scenery.setRoute(trip.route, trip.raw.legs, projectNear, (d, side) => roadside(trip.road, d, side));
       trip.road.signals = trip.signals.map((s) => s.d);
+      scenery.setSigns(signList());
       updateRoads(true);
     }
+    scenery.setDetail(Q().scenery);
     this.M = new THREE.Matrix4(); this.L = new THREE.Matrix4(); this.T = new THREE.Matrix4();
     this.A = new THREE.Matrix3(); this.c = new THREE.Vector3(); this.S = new THREE.Vector3();
     applyLighting();
@@ -351,6 +374,13 @@ const vehicleLayer = {
       n.car.object.position.set((m.x - o.x) / s, -(m.y - o.y) / s, 0);
       n.car.object.rotation.z = -n.h;
     }
+    for (const t of tracked) {
+      t.car.object.visible = t.visible;
+      if (!t.visible) continue;
+      const m = mapboxgl.MercatorCoordinate.fromLngLat(t.ll, 0);
+      t.car.object.position.set((m.x - o.x) / s, -(m.y - o.y) / s, 0);
+      t.car.object.rotation.z = -t.h;
+    }
 
     // Split Mapbox's model-view-projection into a camera position + projection so
     // three.js lighting/reflections see the real eye position.
@@ -375,7 +405,7 @@ function applyLighting() {
   vehicleLayer.sun.intensity = L.sun;
   vehicleLayer.rim.intensity = L.rim;
   const mats = new Set();
-  for (const v of [vehicles.ego, ...vehicles.npcs.map((n) => n.car)]) v?.materials.forEach((m) => mats.add(m));
+  for (const v of [vehicles.ego, ...vehicles.npcs.map((n) => n.car), ...tracked.map((t) => t.car)]) v?.materials.forEach((m) => mats.add(m));
   mats.forEach((m) => { m.envMapIntensity = L.env; });
 }
 
@@ -383,9 +413,9 @@ function applyLighting() {
 let customTemplate = null;   // an imported .glb/.gltf, once loaded
 
 function makeEgo() {
-  if (settings.carModel === 'custom' && customTemplate) return customTemplate.make({ flip: settings.customFlip, scale: EGO_SCALE });
+  if (settings.carModel === 'custom' && customTemplate) return addWetFx(customTemplate.make({ flip: settings.customFlip, scale: EGO_SCALE }));
   const id = CAR_BY_ID[settings.carModel] ? settings.carModel : DEFAULT_CAR;
-  return buildVehicle(id, { color: settings.carColor, scale: EGO_SCALE });
+  return addWetFx(buildVehicle(id, { color: settings.carColor, scale: EGO_SCALE }));
 }
 
 function setEgoCar() {
@@ -422,7 +452,7 @@ function restyle(n) {
   const color = weighted(PAINT_FOR[model] || TRAFFIC_PAINT);
   if (n.car) { vehicleLayer.scene.remove(n.car.object); n.car.dispose(); }
   n.model = model; n.color = color;
-  n.car = buildVehicle(model, { color, vary: true });
+  n.car = addWetFx(buildVehicle(model, { color, vary: true }));
   n.car.object.visible = false;
   const env = LIGHTING[preset].env;
   n.car.materials.forEach((m) => { m.envMapIntensity = env; });
@@ -648,6 +678,9 @@ async function loadStyle() {
   }
 }
 
+// Render resolution for the graphics preset (Mapbox fixes it when the map is created).
+const pixelRatioFor = (q) => Math.min(window.devicePixelRatio || 1, q === 'auto' ? 2 : QUALITY[q]?.pixelRatio ?? 2);
+const bootPixelRatio = pixelRatioFor(settings.quality);
 async function boot() {
   $('gate').classList.add('hidden');
   if (TOKEN) mapboxgl.accessToken = TOKEN;
@@ -660,6 +693,7 @@ async function boot() {
     ...(mapMode === 'online' ? { config: { basemap: { lightPreset: preset, show3dFacades: true, showHdRoads: false } } } : {}),
     center: car.ll, zoom: cam.zoom, pitch: cam.pitch, bearing: 0,
     projection: 'mercator', maxPitch: 85, maxZoom: 24,
+    pixelRatio: bootPixelRatio,
     antialias: true, attributionControl: false, logoPosition: 'bottom-right',
   });
   // Handy for debugging in the console.
@@ -671,7 +705,7 @@ async function boot() {
     get scenery() { return scenery; }, get map() { return map; }, get clock() { return sceneClock; }, cam,
     fetchRoute, nav: (lngLat, name = 'Test') => navigateTo({ name, lngLat }),
     get preview() { return carPreview; },
-    jump: (d) => { car.d = d; car.commit = -1; spawnTraffic(); },
+    jump: (d) => { car.d = d; car.commit = -1; car.signDone = null; spawnTraffic(); },
     // Run the simulation for `sec` seconds without animation frames (for testing while the
     // page is in the background), calling probe() after every step; then draw one frame.
     advance(sec, step = 1 / 30, probe = null) {
@@ -681,7 +715,12 @@ async function boot() {
     lanesOf: (n) => lanesOf(n, n.d), npcSide: (n) => npcSide(n),
     setDriveMode: (m) => setDriveMode(m, { quiet: true }),
     get driveTime() { return driveTime; }, startNavigation: () => startNavigation(),
+    flow, feed, get weather() { return weatherNow; }, get quality() { return qualityLevel(); }, autoQuality,
+    tracked, signLimit, setWeather: (w) => setSetting('weather', w), set: (k, v) => setSetting(k, v),
   };
+  weather = new Weather(() => { weatherT = 0; });
+  feed.setUrl(settings.perceptionUrl);
+  watchBattery();
   map.addControl(new mapboxgl.AttributionControl({ compact: true }), 'bottom-right');
   setInteractive(false);
   map.on('style.load', onStyleLoad);
@@ -802,6 +841,7 @@ function onStyleLoad() {
   });
 
   map.addLayer(vehicleLayer);
+  particleK = -1; weatherT = 0;   // rain/snow and wet roads belong to the style: put them back
 
   if (styleBooted) { restoreTripLayers(); return; }
   styleBooted = true;
@@ -891,7 +931,7 @@ async function fetchRoute(from, waypoints, headingDeg) {
   const exclude = [settings.avoidTolls && 'toll', settings.avoidHighways && 'motorway', settings.avoidFerries && 'ferry'].filter(Boolean).join(',');
   const q = [
     'geometries=geojson', 'overview=full', 'steps=true', 'banner_instructions=true', 'voice_instructions=true',
-    `voice_units=${metric() ? 'metric' : 'imperial'}`, 'annotations=maxspeed,congestion,duration',
+    `voice_units=${metric() ? 'metric' : 'imperial'}`, 'annotations=maxspeed,congestion,congestion_numeric,speed,duration',
     `alternatives=${waypoints.length === 1}`, exclude && `exclude=${exclude}`, `access_token=${TOKEN}`,
   ].filter(Boolean).join('&');
   const once = async (profile, extra) => {
@@ -970,6 +1010,7 @@ function startTrip(place, r, { stops = [], alts = [], keepSpeed = false, from = 
   const nseg = route.pts.length - 1;
   const ann = (key) => r.legs.flatMap((l) => l.annotation?.[key] || []);
   const cong = ann('congestion');
+  const congNum = ann('congestion_numeric');
 
   const rawLimits = ann('maxspeed');
   const limits = new Float32Array(nseg);
@@ -987,6 +1028,9 @@ function startTrip(place, r, { stops = [], alts = [], keepSpeed = false, from = 
     for (let i = nseg - 1; i >= 0; i--) remDur[i] = remDur[i + 1] + (rawDur[i] || 0);
   }
 
+  // How fast traffic moves along the route (fraction of the limit), from live traffic.
+  const flowK = flowProfile({ cum: route.cum, limits, speed: ann('speed'), cong, congNum });
+
   const { steps, voice, legEnds } = buildSteps(r, route, stops, place);
   const corners = cornerZones(route);
   const lanes = buildLanes(route, r.legs, steps);
@@ -995,17 +1039,23 @@ function startTrip(place, r, { stops = [], alts = [], keepSpeed = false, from = 
     stops: stops.slice(), legIdx: 0, dwell: 0,
     place, name: place.name, dest: place.lngLat,
     duration: r.duration, typical: r.duration_typical ?? null, alts,
-    arrived: false, trim: -1, cong, corners, junctions: buildJunctions(route, r.legs, corners),
+    arrived: false, trim: -1, cong, congNum, flowK, corners, junctions: buildJunctions(route, r.legs, corners),
+    controls: trafficControls(route, r.legs), arrows: laneArrows(route, r.legs, lanes), medians: [],
+    stepNames: r.legs.flatMap((l) => l.steps.map((s) => s.name || '')),
     splits: buildSplits(route, r.legs, corners),
     signals: [], sigWait: 0,
     preview, starting: false,   // preview: shown from above until Go; starting: camera flying down
     lanes, ribbon: ribbonGeometry(route, lanes),
     limitAt(d) { return this.limits[Math.min(this.limits.length - 1, this.route.index(d))]; },
+    flowAt(d) { return this.flowK[Math.min(this.flowK.length - 1, this.route.index(d))] ?? 1; },
   };
   trip.road = roadModel(route, lanes, r.legs, []);
+  Object.assign(trip.road, { arrows: trip.arrows, controls: trip.controls, medians: trip.medians });
   trip.signals = scenery ? scenery.setRoute(route, r.legs, projectNear, (d, side) => roadside(trip.road, d, side)) : [];
   trip.road.signals = trip.signals.map((s) => s.d);
+  scenery?.setSigns(signList());
   car.commit = -1;
+  car.signDone = null; car.signWait = 0;
   if (!keepSpeed) car.v = 0;
   if (driveMode === 'sim') {
     let d = 0;
@@ -1026,6 +1076,8 @@ function startTrip(place, r, { stops = [], alts = [], keepSpeed = false, from = 
   map.getSource('dest').setData(destFeatures(place.lngLat));
   map.getSource('stops').setData(stopFeatures(trip.stops));
   setAlts();
+  autoQuality.hold(6);   // route setup and fresh tiles make a few slow frames: don't judge those
+  flowT = 0; updateFlow(0);
   spawnTraffic();
   setTripUI(true);
   if (preview) { cam.idleView = false; if (!keepD) routeOverview(); }
@@ -1246,7 +1298,6 @@ async function useMyLocation() {
 }
 
 /* ───────────────────────── traffic ───────────────────────── */
-const ONCOMING_LANE = 2.1;   // a little wider than the ego lane so passing cars don't read as touching
 const FOLLOW_GAP = 9;        // metres of bumper gap a following car settles at
 
 // Sharp bends along the route ([a, b] in metres), where opposing traffic would sweep
@@ -1338,188 +1389,6 @@ function buildSplits(route, legs, corners) {
   return out;
 }
 
-// Route.project, but only scanning forward from a hint segment (intersections arrive in order).
-function projectNear(route, p, from) {
-  let best = Infinity, bd = 0, bi = from;
-  const end = Math.min(route.pts.length - 1, from + 3000);
-  for (let i = Math.max(0, from - 2); i < end; i++) {
-    const a = route.pts[i], b = route.pts[i + 1];
-    const vx = b[0] - a[0], vy = b[1] - a[1];
-    const L2 = vx * vx + vy * vy;
-    const t = L2 > 0 ? clamp(((p[0] - a[0]) * vx + (p[1] - a[1]) * vy) / L2, 0, 1) : 0;
-    const qx = a[0] + vx * t - p[0], qy = a[1] + vy * t - p[1];
-    const d2 = qx * qx + qy * qy;
-    if (d2 < best) { best = d2; bd = route.cum[i] + t * Math.sqrt(L2); bi = i; }
-  }
-  return { d: bd, dist: Math.sqrt(best), i: bi };
-}
-
-/* ───────────────────────── lanes ───────────────────────── */
-// Each stretch of the route is either two-way (the route line is the road's centre: our
-// lanes on the right, oncoming lanes on the left) or one-way / divided (freeways, ramps,
-// divided highways, one-way streets: the line runs down our own carriageway and every lane
-// goes our way, so nothing comes the other way beside us). Lane 0 is the rightmost lane in
-// a car's own direction of travel.
-const LANE_W = 3.6;              // lane width on freeways and one-way streets
-const LANE_STEP = 2;             // metres between lane samples along the route
-const MAX_LANES = 5;
-const DIVIDED = new Set(['motorway', 'trunk', 'motorway_link', 'trunk_link', 'primary_link', 'secondary_link', 'tertiary_link']);
-const TURNISH = new Set(['turn', 'end of road', 'fork', 'off ramp', 'on ramp', 'merge', 'roundabout', 'rotary']);
-
-function boxBlur(a, r, passes = 2) {
-  const T = a instanceof Float64Array ? Float64Array : Float32Array;
-  let src = T.from(a);
-  const n = src.length, w = 2 * r + 1;
-  for (let p = 0; p < passes; p++) {
-    const dst = new T(n);
-    let sum = 0;
-    for (let k = -r; k <= r; k++) sum += src[clamp(k, 0, n - 1)];
-    for (let i = 0; i < n; i++) {
-      dst[i] = sum / w;
-      sum += src[Math.min(n - 1, i + r + 1)] - src[Math.max(0, i - r)];
-    }
-    src = dst;
-  }
-  return src;
-}
-
-// Road class, one-way-ness and lane counts at every Directions intersection along the route.
-function roadMarks(route, legs) {
-  const marks = [];
-  let hint = 0;
-  for (const leg of legs) for (const s of leg.steps) {
-    const xs = s.intersections || [];
-    // Turning onto a street: when its other half (straight across from where we leave the
-    // junction) may not be entered, the street only runs our way.
-    let oneway = false;
-    const x0 = xs[0];
-    if (x0?.bearings && x0.out != null) {
-      const ob = x0.bearings[x0.out];
-      let best = -1, bd = 1e9;
-      x0.bearings.forEach((b, i) => {
-        if (i === x0.out || i === x0.in) return;
-        const dd = Math.abs((((b - ob - 180) % 360) + 540) % 360 - 180);
-        if (dd < bd) { bd = dd; best = i; }
-      });
-      oneway = best >= 0 && bd < 20 && x0.entry?.[best] === false;
-    }
-    for (const x of xs) {
-      const pr = projectNear(route, toXY(x.location, route.ref), hint);
-      hint = pr.i;
-      if (pr.dist > 15) continue;
-      const cls = x.mapbox_streets_v8?.class || '';
-      const div = DIVIDED.has(cls) || (x.classes || []).includes('motorway');
-      marks.push({ d: pr.d, cls, div, oneway: div || oneway, lanes: x.lanes?.length || 0 });
-    }
-  }
-  return marks.sort((a, b) => a.d - b.d);
-}
-
-const defaultLanes = (cls, oneway) =>
-  cls === 'motorway' ? 3 : cls === 'trunk' ? 2 : cls.endsWith('_link') ? 1 : oneway ? 2 : cls === 'primary' ? 2 : 1;
-
-function buildLanes(route, legs, steps) {
-  const marks = roadMarks(route, legs);
-  if (!marks.length) marks.push({ d: 0, cls: '', div: false, oneway: false, lanes: 0 });
-  const segs = [];
-  marks.forEach((m, k) => {
-    const prev = segs[segs.length - 1];
-    const { cls, oneway: ow, div } = m;
-    // `lanes` lists the lanes approaching the next junction (turn pockets included).
-    let n = marks[k + 1]?.lanes || 0;
-    if (n) n = cls === 'motorway' || cls === 'trunk' ? clamp(n, 2, MAX_LANES) : cls.endsWith('_link') ? clamp(n, 1, 2) : ow ? clamp(n, 1, 4) : n >= 3 ? 2 : 1;
-    else n = prev && prev.cls === cls && prev.ow === ow ? prev.n : defaultLanes(cls, ow);
-    segs.push({ a: k ? m.d : 0, ow, div, cls, n });
-  });
-
-  const N = Math.max(2, Math.ceil(route.length / LANE_STEP) + 1);
-  const ow = new Uint8Array(N), cnt = new Uint8Array(N), div = new Uint8Array(N), segOf = new Uint16Array(N);
-  let maxC = 1, anyTwoWay = false;
-  for (let i = 0, k = 0; i < N; i++) {
-    const d = i * LANE_STEP;
-    while (k + 1 < segs.length && segs[k + 1].a <= d) k++;
-    ow[i] = segs[k].ow ? 1 : 0; cnt[i] = segs[k].n; div[i] = segs[k].div ? 1 : 0; segOf[i] = k;
-    maxC = Math.max(maxC, cnt[i]);
-    if (!ow[i]) anyTwoWay = true;
-  }
-  const raw = (dir, r, i) => {
-    const c = cnt[i], q = Math.min(r, c - 1);
-    if (ow[i] && dir === 1) return ((c - 1) / 2 - q) * LANE_W;
-    return dir === 1 ? LANE + (c - 1 - q) * 3.4 : -(ONCOMING_LANE + (c - 1 - q) * 3.4);
-  };
-  const R = 14;   // smoothing radius in samples: lane shifts blend over ~60 m
-  const tmp = new Float32Array(N);
-  const lanesFor = (dir) => {
-    const out = [];
-    for (let r = 0; r < MAX_LANES; r++) {
-      if (r >= maxC) { out.push(out[maxC - 1]); continue; }
-      for (let i = 0; i < N; i++) tmp[i] = raw(dir, r, i);
-      out.push(boxBlur(tmp, R));
-    }
-    return out;
-  };
-  const fwd = lanesFor(1), back = anyTwoWay ? lanesFor(-1) : null;
-  // The paved road's edges (outer side of the outermost lanes), blended like the lanes are.
-  const eL = new Float32Array(N), eR = new Float32Array(N), tw = new Float32Array(N);
-  for (let i = 0; i < N; i++) {
-    const c = cnt[i];
-    if (ow[i]) { eR[i] = (c * LANE_W) / 2; eL[i] = -eR[i]; tw[i] = 0; }
-    else { eR[i] = LANE + (c - 1) * 3.4 + 1.7; eL[i] = -(ONCOMING_LANE + (c - 1) * 3.4 + 1.7); tw[i] = 1; }
-  }
-  const edgeL = boxBlur(eL, R), edgeR = boxBlur(eR, R), twoW = boxBlur(tw, R);
-
-  // Our own lane plan: keep right (middle lane on big freeways), move over well before
-  // every turn or exit, start in the right lane after joining a freeway, and pull to the
-  // right for the destination.
-  const lane = new Int8Array(N);
-  const need = new Int8Array(N).fill(-1);   // lane every car following the route must be in
-  for (let i = 0; i < N; i++) lane[i] = ow[i] && cnt[i] >= 3 ? 1 : 0;
-  const idx = (d) => clamp(Math.round(d / LANE_STEP), 0, N - 1);
-  const mark = (a, b, side, req = false) => {
-    for (let i = idx(a); i <= idx(b); i++) { lane[i] = side === 'left' ? cnt[i] - 1 : 0; if (req) need[i] = lane[i]; }
-  };
-  segs.forEach((s, k) => {
-    if (k && (s.cls === 'motorway' || s.cls === 'trunk') && segs[k - 1].cls.endsWith('_link')) mark(s.a, s.a + 450, 'right');
-  });
-  for (const s of steps) {
-    if (!TURNISH.has(s.type) && !(s.type === 'continue' && /^(left|right)$/.test(s.mod || ''))) continue;
-    if (s.type === 'merge' || s.type === 'on ramp') continue;
-    const side = /left|uturn/.test(s.mod || '') ? 'left' : /right/.test(s.mod || '') ? 'right' : null;
-    if (!side) continue;
-    mark(s.d - (div[idx(s.d)] ? 800 : 170), s.d, side, true);
-  }
-  mark(route.length - 120, route.length, 'right');
-  for (let i = 0; i < N; i++) { lane[i] = Math.min(lane[i], cnt[i] - 1); tmp[i] = raw(1, lane[i], i); }
-  const ego = boxBlur(tmp, R);
-
-  const interp = (arr, d) => {
-    const f = clamp(d / LANE_STEP, 0, N - 1), i = Math.floor(f), t = f - i;
-    return i + 1 < N ? arr[i] + (arr[i + 1] - arr[i]) * t : arr[i];
-  };
-  return {
-    segs,
-    count: (d) => cnt[idx(d)],
-    edges: (d) => [interp(edgeL, d), interp(edgeR, d)],
-    twoWayW: (d) => interp(twoW, d),
-    cls: (d) => segs[segOf[idx(d)]].cls,
-    need: (d) => need[idx(d)],
-    oneway: (d) => ow[idx(d)] === 1,
-    divided: (d) => div[idx(d)] === 1,
-    // Metres right of the route line for lane r of traffic heading `dir`.
-    off: (dir, r, d) => (dir === 1 || back ? interp((dir === 1 ? fwd : back)[clamp(r, 0, MAX_LANES - 1)], d) : -ONCOMING_LANE),
-    ego: (d) => interp(ego, d),
-    // Lanes our car uses anywhere between a and b.
-    egoSpan(a, b) {
-      let lo = 9, hi = -1;
-      for (let i = idx(Math.min(a, b)), e = idx(Math.max(a, b)); i <= e; i++) { lo = Math.min(lo, lane[i]); hi = Math.max(hi, lane[i]); }
-      return [lo, hi];
-    },
-    twoWay(a, b) {
-      for (let i = idx(Math.min(a, b)), e = idx(Math.max(a, b)); i <= e; i++) if (ow[i]) return false;
-      return true;
-    },
-  };
-}
 
 // Our lane, as metres right of the route line.
 const egoSide = (d) => (trip?.lanes ? trip.lanes.ego(d) : LANE);
@@ -1596,7 +1465,9 @@ function roadModel(route, lanes, legs, signals) {
     curv: (d) => angDiff(route.headingAt(d - 1.5, 1), route.headingAt(d + 1.5, 1)) / 3,
     edges: lanes.edges, twoWay: lanes.twoWayW, cls: lanes.cls,
     lane: (dir, r, d) => lanes.off(dir, r, d),
+    count: lanes.count,
     gaps: roadGaps(route, legs),
+    arrows: [], controls: [], medians: [], signStop: SIGN_STOP,
     signals: signals.map((s) => s.d),
     stopAt: STOP_LINE - 2.4,
   };
@@ -1636,6 +1507,7 @@ function updateRoads(force = false) {
   }
   if (!force && trip.roadAt != null && Math.abs(car.d - trip.roadAt) < 250) return;
   trip.roadAt = car.d;
+  updateMedians(car.d - 350, car.d + 1100);
   src.setData(roadFeatures(trip.road, car.d - 350, car.d + 1100));
   roadShown = true;
 }
@@ -1857,7 +1729,7 @@ function signalLimit(d, v, dir) {
 }
 // Speed for following a leader whose rear bumper is `gap` metres ahead.
 // Never faster than lets us stop (at a comfortable 3 m/s²) short of a leader that brakes hard.
-const followSpeed = (leaderV, gap) => Math.max(0, Math.min(leaderV + (gap - FOLLOW_GAP) * 0.45, Math.sqrt(leaderV * leaderV + 6 * Math.max(0, gap - 3))));
+const followSpeed = (leaderV, gap) => Math.max(0, Math.min(leaderV + (gap - flow.gap) * 0.45, Math.sqrt(leaderV * leaderV + 6 * Math.max(0, gap - 3))));
 const followRange = (v) => Math.max(40, (v * v) / 5 + 15);
 
 // Corner right-of-way. Each bend has an entry line per direction, 4 m before it. When a
@@ -1937,7 +1809,7 @@ function npcSide(n, d = n.d) {
 function chooseRole(n, d) {
   const L = trip.lanes;
   const oncoming = vehicles.npcs.filter((o) => o !== n && o.visible && o.dir === -1).length;
-  n.dir = L.twoWay(car.d - 10, d + 10) && oncoming < 3 && Math.random() < 0.5 ? -1 : 1;
+  n.dir = L.twoWay(car.d - 10, d + 10) && oncoming < flow.oncoming && Math.random() < 0.5 ? -1 : 1;
   n.lane = Math.floor(Math.random() * L.count(d));
   n.from = n.lane; n.lc = 1; n.pending = null; n.blink = null; n.lcT = 1 + Math.random() * 2;
 }
@@ -1949,12 +1821,14 @@ function placeNPC(n, d) {
   n.seen = null;
   // Nudge forward until there's room in its lane; if there's none, try again shortly.
   let ok = false;
+  const room = clamp(flow.spacing * 0.85, 9, 18);   // closer together in heavy traffic
   for (let tries = 0; tries < 8 && !ok; tries++) {
     const mine = lanesOf(n, d);
-    const clash = vehicles.npcs.some((o) => o !== n && o.visible && Math.abs(o.d - d) < 18 && (o.dir !== n.dir || overlaps(mine, lanesOf(o, o.d)))) ||
-      (n.dir === 1 && Math.abs(d - car.d) < 25 && overlaps(mine, egoLanes()));
+    const clash = vehicles.npcs.some((o) => o !== n && o.visible && Math.abs(o.d - d) < room && (o.dir !== n.dir || overlaps(mine, lanesOf(o, o.d)))) ||
+      (n.dir === 1 && Math.abs(d - car.d) < 25 && overlaps(mine, egoLanes())) ||
+      (n.dir === 1 && perceivedLane(d, mine));
     ok = !clash && !badSpawnSpot(d, n.dir);
-    if (!ok) d += 20;
+    if (!ok) d += clamp(flow.spacing, 10, 20);
   }
   if (!trip || !ok || d < 2 || d > trip.route.length - 15) { n.visible = false; n.retry = 1.5; return; }
   n.d = d;
@@ -1962,7 +1836,8 @@ function placeNPC(n, d) {
   n.wait = 0;
   // Nobody speeds: the right lane cruises a little under the limit, the others at it.
   n.k = n.lane === 0 ? 0.86 + Math.random() * 0.09 : 0.93 + Math.random() * 0.07;
-  n.v = Math.min(plannedSpeed(trip, d, n.dir, n.k) * 0.85, followLimit(n, d), signalLimit(d, 0, n.dir));
+  n.v = Math.min(plannedSpeed(trip, d, n.dir, npcMul(n, d)) * 0.85, followLimit(n, d), signalLimit(d, 0, n.dir));
+  n.signDone = null; n.signWait = 0;
   n.life = 150 + Math.random() * 300;
   n.prevSide = null;
   n.visible = true;
@@ -1970,6 +1845,7 @@ function placeNPC(n, d) {
 
 // Put a car back into play somewhere ahead, out of sight, as a different car.
 function respawn(n) {
+  if (vehicles.npcs.indexOf(n) >= flow.count) { endTurn(n); n.visible = false; n.retry = 2; return; }   // traffic thinned out
   const d = car.d + 170 + Math.random() * 240;
   restyle(n);
   chooseRole(n, d);
@@ -1979,8 +1855,11 @@ function respawn(n) {
 function spawnTraffic() {
   for (const n of vehicles.npcs) { endTurn(n); n.visible = false; }
   if (!traffic || !trip) return;
+  // Spread the cars out at the current traffic's spacing (per lane), the rest stay parked.
+  const step = clamp(flow.spacing / Math.max(1, trip.lanes.count(car.d)), 9, 60);
   vehicles.npcs.forEach((n, i) => {
-    const d = car.d + 40 + i * 42 + Math.random() * 25;
+    if (i >= flow.count) { n.retry = 1 + Math.random() * 3; return; }
+    const d = car.d + 30 + i * step + Math.random() * step * 0.4;
     chooseRole(n, d);
     placeNPC(n, d);
   });
@@ -2144,8 +2023,8 @@ function stepTraffic(dt) {
     if (!n.turn && n.blink && n.pending == null && n.lc >= 1) n.blink = null;
     stepLanes(n, dt);
 
-    let target = plannedSpeed(trip, n.d, n.dir, n.k);
-    target = Math.min(target, followLimit(n, n.d), cornerLimit(n), turnLimit(n), signalLimit(n.d, n.v, n.dir));
+    let target = plannedSpeed(trip, n.d, n.dir, npcMul(n, n.d));
+    target = Math.min(target, followLimit(n, n.d), cornerLimit(n), turnLimit(n), signalLimit(n.d, n.v, n.dir), signLimit(n, dt));
     if (n.yield) target = Math.min(target, plannedSpeed(trip, n.d, n.dir, 0.6));
 
     const before = n.v;
@@ -2158,6 +2037,7 @@ function stepTraffic(dt) {
     if (n.dir === 1) {
       const ahead = n.d - car.d;
       if (n.d >= r.length - 12 || ahead < -25 || (n.life <= 0 && ahead > 140)) respawn(n);
+      else if (perceivedLane(n.d, lanesOf(n, n.d))) respawn(n);   // the real car openpilot sees is there
     } else if (n.d <= 3 || n.d < car.d - 40 || n.wait > 15 || trip.lanes.oneway(n.d - 20)) {
       respawn(n);   // (an oncoming car never drives on into a one-way stretch)
     }
@@ -2172,6 +2052,278 @@ function stepTraffic(dt) {
     n.h = (n.dir === 1 ? p.h : p.h + Math.PI) + (ds > 0.01 ? Math.atan2(dSide * n.dir, ds) : 0);
     n.car?.update({ dist: ds, brake: n.braking, lights, blink: n.blink });
   }
+}
+
+/* ───────────────────────── traffic density (live traffic → how many cars) ───────────────────────── */
+// Speed multiplier for a traffic car: its own temperament times how fast traffic is moving
+// there. Mapbox's congestion data is for our direction only, so oncoming cars ignore it.
+const npcMul = (n, d) => n.k * (n.dir === 1 ? trip.flowAt(d) : 1);
+
+// Every 2 s: how congested the road around us is → how many cars, how far apart, how close
+// they follow. Route annotations first, then the live traffic tiles near the car.
+let flowT = 0;
+function updateFlow(dt) {
+  if (!trip?.lanes || (flowT -= dt) > 0) return;
+  flowT = 2;
+  let c = congestionAhead({ cum: trip.route.cum, cong: trip.cong, congNum: trip.congNum }, car.d);
+  flow.source = c == null ? 'none' : 'route';
+  if (c == null) { c = tileCongestion(); if (c != null) flow.source = 'tiles'; }
+  const L = trip.lanes, n = L.count(car.d), two = L.twoWay(car.d - 30, car.d + 150);
+  const want = densityFor({ congestion: c, lanes: n + (two ? Math.min(n, 2) * 0.6 : 0), maxCars: Q().cars });
+  flow.congestion = c; flow.level = levelName(c);
+  flow.spacing = lerp(flow.spacing, want.spacing, dt === 0 ? 1 : 0.5);
+  flow.gap = lerp(flow.gap, want.gap, dt === 0 ? 1 : 0.5);
+  flow.count = want.count;
+  flow.oncoming = two ? Math.max(1, Math.round(want.count * 0.3)) : 0;
+}
+
+// Congestion near the car from the mapbox-traffic-v1 tiles the map already loads (the same
+// data as the red/amber traffic lines), weighted toward the closest roads.
+function tileCongestion() {
+  if (!map?.getSource('traffic')) return null;
+  let feats;
+  try { feats = map.querySourceFeatures('traffic', { sourceLayer: 'traffic' }); } catch { return null; }
+  let sum = 0, w = 0;
+  for (const f of feats) {
+    const v = LEVEL_VALUE[f.properties.congestion];
+    if (v == null) continue;
+    const g = f.geometry;
+    const lines = g.type === 'LineString' ? [g.coordinates] : g.type === 'MultiLineString' ? g.coordinates : [];
+    for (const ln of lines) for (const pt of ln) {
+      const [x, y] = toXY(pt, car.ll), dd = x * x + y * y;
+      if (dd < 250 * 250) { const k = 1 / (1 + dd / 2500); sum += v * k; w += k; }
+    }
+  }
+  return w > 0.5 ? sum / w : null;
+}
+
+/* ───────────────────────── stop and yield signs ───────────────────────── */
+// Directions marks stop and yield signs on our approach. Traffic heading our way (and our
+// simulated car) stops fully at a stop line, waits a moment, then goes; at a yield line it
+// slows right down.
+function signLimit(u, dt) {
+  if (u.dir !== 1 || !trip?.controls?.length || (u === car && driveMode !== 'sim')) return Infinity;
+  const len = (u === car ? vehicles.ego?.length : u.car?.length) ?? 4.7;
+  for (const c of trip.controls) {
+    if (c.kind === 'rail' || u.signDone === c.d) continue;
+    const toLine = c.d - SIGN_STOP - len / 2 - 0.3 - u.d;
+    if (toLine < -2) continue;
+    if (toLine > 60) break;
+    if (c.kind === 'yield') {
+      if (toLine < 0.5) { u.signDone = c.d; continue; }
+      return Math.sqrt(4.5 * 4.5 + 2 * 2.5 * toLine);
+    }
+    if (toLine < 1.2 && u.v < 0.25) {
+      u.signWait = (u.signWait || 0) + dt;
+      if (u.signWait > 1.4) { u.signDone = c.d; u.signWait = 0; continue; }
+      return 0;
+    }
+    return stopFor(Math.max(0, toLine));
+  }
+  return Infinity;
+}
+
+// 3D stop / yield signs on the right-hand curb, just before each line.
+function signList() {
+  if (!trip?.controls) return [];
+  return trip.controls.filter((c) => c.kind !== 'rail').map((c) => {
+    const d = Math.max(0, c.d - SIGN_STOP - 0.8);
+    const p = placeOnRoute(trip.route, d, roadside(trip.road, d, 1).edge + 0.75);
+    return { ll: p.ll, h: p.h, kind: c.kind };
+  });
+}
+
+/* ───────────────────────── medians (from the map's road data) ───────────────────────── */
+// Divided roads are mapped as two one-way roads with the same name. Where the other half
+// runs the opposite way just left of us, the space between is drawn as a median.
+function updateMedians(d0, d1) {
+  if (!trip || !map?.getSource('nd-green')) return;
+  const r = trip.route, L = trip.lanes;
+  const names = new Set();
+  trip.steps.forEach((s, i) => {
+    const end = trip.steps[i + 1]?.d ?? r.length;
+    if (end > d0 && s.d < d1 && trip.stepNames?.[i] && L.oneway(clamp((s.d + end) / 2, 0, r.length))) names.add(trip.stepNames[i]);
+  });
+  if (!names.size) return;
+  let feats;
+  try { feats = map.querySourceFeatures('nd-green', { sourceLayer: 'road', filter: ['==', ['get', 'oneway'], 'true'] }); } catch { return; }
+  const samples = [];
+  const from = r.index(Math.max(0, d0));
+  for (const f of feats) {
+    if (!names.has(f.properties.name)) continue;
+    const half = roadWidth(f.properties.class || '', true) / 2;
+    if (!half) continue;
+    const g = f.geometry;
+    const lines = g.type === 'LineString' ? [g.coordinates] : g.type === 'MultiLineString' ? g.coordinates : [];
+    for (const ln of lines) for (let i = 1; i < ln.length; i++) {
+      const a = toXY(ln[i - 1], r.ref), b = toXY(ln[i], r.ref);
+      const segLen = Math.hypot(b[0] - a[0], b[1] - a[1]), dir = Math.atan2(b[0] - a[0], b[1] - a[1]);
+      for (let t = 0; t <= segLen; t += 8) {
+        const p = [a[0] + (b[0] - a[0]) * (t / (segLen || 1)), a[1] + (b[1] - a[1]) * (t / (segLen || 1))];
+        const pr = projectNear(r, p, from);
+        if (pr.dist > 40 || pr.d < d0 || pr.d > d1 || !L.oneway(pr.d)) continue;
+        const h = r.headingAt(pr.d, 4);
+        if (Math.abs(angDiff(h, dir)) < 2.6) continue;           // not the opposite carriageway
+        const q = r.pointAt(pr.d);
+        samples.push({ d: pr.d, off: (p[0] - q[0]) * Math.cos(h) - (p[1] - q[1]) * Math.sin(h), half });
+      }
+    }
+  }
+  const found = medianRuns(samples, (d) => L.edges(d)[0]);
+  trip.medians = [...trip.medians.filter((m) => m.b < d0 || m.a > d1), ...found].sort((x, y) => x.a - y.a);
+  trip.road.medians = trip.medians;
+}
+
+/* ───────────────────────── real perception (comma / openpilot) ───────────────────────── */
+// A simulated car never sits in our lane ahead while openpilot is watching it: that's
+// where the real car it sees (or the empty road) is.
+function perceivedLane(d, lanes) {
+  if (!feed.latest() || !trip?.lanes) return false;
+  const ahead = d - car.d;
+  return ahead > -6 && ahead < 160 && overlaps(lanes, egoLanes());
+}
+
+// Cars openpilot actually sees, in one consistent "sensed" look: a silver sedan with a
+// cyan ring on the road, so they read differently from the simulated traffic.
+const tracked = [];
+function makeTracked() {
+  const v = buildVehicle('midsize-sedan', { color: 'silver' });
+  const ring = new THREE.Mesh(new THREE.RingGeometry(2.55, 2.8, 48),
+    new THREE.MeshBasicMaterial({ color: 0x35d0ff, transparent: true, opacity: 0.85, depthWrite: false }));
+  ring.position.z = 0.04;
+  ring.scale.set(0.62, 1.12, 1);
+  v.object.add(ring);
+  v.object.visible = false;
+  addWetFx(v);
+  vehicleLayer.scene.add(v.object);
+  return { car: v, ahead: 0, side: 0, v: 0, visible: false, ll: car.ll.slice(), h: 0 };
+}
+function updatePerception(dt) {
+  const f = feed.latest();
+  const leads = f ? f.leads.filter((l) => l.prob >= 0.5).slice(0, 2) : [];
+  while (vehicleLayer.scene && tracked.length < leads.length) tracked.push(makeTracked());
+  tracked.forEach((t, i) => {
+    const l = leads[i];
+    if (!l) { t.visible = false; return; }
+    const ahead = l.dRel + ((vehicles.ego?.length ?? 5) + (t.car.length ?? 4.7)) / 2;   // centre to centre
+    if (!t.visible) { t.ahead = ahead; t.side = l.side; }
+    t.ahead = lerp(t.ahead, ahead, ease(8, dt));
+    t.side = lerp(t.side, l.side, ease(4, dt));
+    const v = l.vLead ?? car.v + l.vRel;
+    t.brake = l.vRel < -1 || v < 0.3;
+    t.v = v;
+    t.visible = true;
+    if (trip) {
+      const d = car.d + t.ahead;
+      const p = placeOnRoute(trip.route, d, egoSide(d) + t.side);
+      t.ll = p.ll; t.h = p.h;
+    } else {
+      const h = car.heading;
+      t.ll = toLL(Math.sin(h) * t.ahead + Math.cos(h) * t.side, Math.cos(h) * t.ahead - Math.sin(h) * t.side, car.ll);
+      t.h = h;
+    }
+    t.car.update({ dist: t.v * dt, brake: t.brake, lights: LIGHTING[preset].lights });
+  });
+}
+function perceptionStatus(state) {
+  if (state === 'live') toast('openpilot connected: showing what it sees');
+  else if (state === 'lost') toast('openpilot signal lost: simulated traffic only', 3000);
+  syncSettingsUI?.();
+}
+
+/* ───────────────────────── weather ───────────────────────── */
+const currentWeather = () => (settings.weather === 'live' ? weather?.live || FORCED.clear : FORCED[settings.weather] || FORCED.clear);
+let weatherT = 0, particleK = -1;
+function updateWeather(dt) {
+  if ((weatherT -= dt) > 0 || !map) return;
+  weatherT = 1;
+  weather?.update(gpsPos || car.ll, settings.weather === 'live' && mapMode === 'online');
+  const w = currentWeather();
+  // Falling rain and snow only while slow: full below ~18 mph, gone by ~36 mph, so nothing
+  // moves across the screen at speed. Wet roads stay.
+  const k = Q().particles && mapMode === 'online' ? Math.round(clamp(1 - (car.v - 8) / 8, 0, 1) * 10) / 10 : 0;
+  if (w !== weatherNow || k !== particleK) { weatherNow = w; particleK = k; applyWeather(); }
+}
+function applyWeather() {
+  if (!map) return;
+  const w = weatherNow, k = Math.max(0, particleK);
+  // Only touch rain / snow when one is (or was) falling: clearing an effect that was
+  // never set makes WebGL warnings.
+  const rainOn = w.kind === 'rain' && k > 0, snowOn = w.kind === 'snow' && k > 0;
+  try {
+    if (rainOn || map.getRain?.()) map.setRain(rainOn ? {
+      density: (0.2 + 0.55 * w.intensity) * k, intensity: 0.4 + 0.6 * w.intensity, color: '#9aa6b8', opacity: 0.45,
+      vignette: 0, 'center-thinning': 0.85, 'distortion-strength': 0.25, 'droplet-size': [2.2, 16], direction: [0, 80],
+    } : null);
+    if (snowOn || map.getSnow?.()) map.setSnow(snowOn ? {
+      density: (0.2 + 0.5 * w.intensity) * k, intensity: 0.6 + 0.4 * w.intensity, color: '#ffffff', opacity: 0.8,
+      vignette: 0, 'center-thinning': 0.8, 'flake-size': 0.7, direction: [0, 50],
+    } : null);
+  } catch (e) { console.warn('Weather effects unavailable:', e); }
+  // Wet roads: darker asphalt (and headlight reflections, below).
+  const asphalt = w.wet ? '#222428' : '#2f3136';
+  if (map.getLayer('nd-asphalt')) map.setPaintProperty('nd-asphalt', 'fill-color', asphalt);
+  if (map.getLayer('nd-city-asphalt')) map.setPaintProperty('nd-city-asphalt', 'line-color', asphalt);
+}
+
+// Headlight and tail-light reflections streaking along a wet road (night and dusk).
+let wetMats = null;
+function getWetMats() {
+  if (wetMats) return wetMats;
+  const c = document.createElement('canvas'); c.width = 32; c.height = 128;
+  const x = c.getContext('2d');
+  x.translate(16, 128); x.scale(1, 8);
+  const g = x.createRadialGradient(0, 0, 0, 0, 0, 16);
+  g.addColorStop(0, 'rgba(255,255,255,1)'); g.addColorStop(0.35, 'rgba(255,255,255,.45)'); g.addColorStop(1, 'rgba(255,255,255,0)');
+  x.fillStyle = g; x.fillRect(-16, -16, 32, 16);
+  const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
+  const mat = (color, opacity) => new THREE.MeshBasicMaterial({ map: tex, color, opacity, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending });
+  wetMats = {
+    geo: new THREE.PlaneGeometry(1, 1).translate(0, 0.5, 0),
+    head: mat(0xffe9c4, 0.32), tail: mat(0xff2a1a, 0.22), brake: mat(0xff2a1a, 0.5),
+  };
+  return wetMats;
+}
+function addWetFx(v) {
+  if (!v || v.wet) return v;
+  const M = getWetMats(), L = v.length ?? 4.7;
+  const front = new THREE.Mesh(M.geo, M.head);
+  front.scale.set(1.8, 8, 1); front.position.set(0, L / 2 - 0.2, 0.025);
+  const rear = new THREE.Mesh(M.geo, M.tail);
+  rear.scale.set(1.6, 5, 1); rear.rotation.z = Math.PI; rear.position.set(0, -L / 2 + 0.2, 0.025);
+  const g = new THREE.Group();
+  g.add(front, rear);
+  g.visible = false;
+  v.object.add(g);
+  v.wet = g; v.wetRear = rear;
+  return v;
+}
+function stepWetFx() {
+  const on = weatherNow.wet && Q().reflections && LIGHTING[preset].lights;
+  const set = (v, braking) => {
+    if (!v?.wet) return;
+    v.wet.visible = on;
+    if (on) v.wetRear.material = braking ? wetMats.brake : wetMats.tail;
+  };
+  set(vehicles.ego, car.braking);
+  for (const n of vehicles.npcs) set(n.car, n.braking);
+  for (const t of tracked) set(t.car, t.brake);
+}
+
+/* ───────────────────────── graphics quality ───────────────────────── */
+function applyQuality() {
+  const q = Q();
+  scenery?.setDetail(q.scenery);
+  flowT = 0;          // re-cap the traffic now
+  particleK = -1;     // re-apply rain / snow
+}
+function watchBattery() {
+  navigator.getBattery?.().then((b) => {
+    const f = () => { if (autoQuality.setBattery(b.level, b.charging) && settings.quality === 'auto') applyQuality(); };
+    f();
+    b.addEventListener('levelchange', f);
+    b.addEventListener('chargingchange', f);
+  }).catch(() => {});
 }
 
 /* ───────────────────────── ego simulation ───────────────────────── */
@@ -2199,7 +2351,7 @@ function egoBlink() {
 function stepSim(dt) {
   const r = trip.route;
   if (trip.preview || trip.starting) { car.v = 0; car.braking = true; return 0; }   // waiting for Go
-  let target = trip.arrived ? 0 : plannedSpeed(trip, car.d, 1);
+  let target = trip.arrived ? 0 : plannedSpeed(trip, car.d, 1, trip.flowAt(car.d));
   for (const n of vehicles.npcs) {
     if (!onRoad(n) || n.dir !== 1 || n.d < car.d) continue;
     if (!overlaps(egoSpanTo(n.d), lanesOf(n, n.d))) continue;
@@ -2207,7 +2359,7 @@ function stepSim(dt) {
     if (gap <= 0) { target = Math.min(target, Math.max(0, n.v - 2.5)); continue; }   // alongside as lanes merge: let it go first
     if (gap < followRange(car.v)) target = Math.min(target, followSpeed(n.v, gap));
   }
-  target = Math.min(target, cornerLimit(car), turnLimit(car), signalLimit(car.d, car.v, 1));
+  target = Math.min(target, cornerLimit(car), turnLimit(car), signalLimit(car.d, car.v, 1), signLimit(car, dt));
   // A preview shouldn't sit at a red for long: after a few seconds the light changes.
   const sig = nextSignal(car.d, 1);
   if (sig && car.v < 0.3 && sig.d - STOP_LINE - car.d < 30 && signalPhase(sig, sceneClock) !== 'g') {
@@ -2437,7 +2589,25 @@ function updateCamera(dt) {
   cam.pitch = lerp(cam.pitch, cam.tPitch, ease(6, dt));
   cam.zoom = lerp(cam.zoom, cam.tZoom, ease(6, dt));
   cam.pad = lerp(cam.pad, cam.tPad, ease(4, dt));
-  cam.follow = cam.follow + angDiff(cam.follow * DEG, car.heading) / DEG * ease(2.5, dt);
+  // Chase camera: aim a little down the road (so it swings into a bend just before the car
+  // does) and follow that aim on a critically damped spring instead of a plain lag.
+  const chase = cam.mode === 'chase' && !cam.dragging;
+  let aim = car.heading;
+  if (chase && trip && !trip.preview && !trip.arrived) {
+    const look = clamp(car.v * 0.9, 0, 22);
+    aim = car.heading + angDiff(car.heading, trip.route.headingAt(car.d + look, 6)) * 0.4;
+  }
+  if (dt > 0) {
+    const w = 2.6, err = angDiff(cam.follow * DEG, aim) / DEG;
+    cam.followV = clamp((cam.followV || 0) + (err * w * w - 2 * w * (cam.followV || 0)) * dt, -120, 120);
+    cam.follow += cam.followV * dt;
+  }
+  // Speed: pull back a little so there's more road ahead (up to ~1.5× further at 60 mph).
+  cam.speedK = lerp(cam.speedK || 0, cam.mode === 'chase' || cam.mode === 'high' ? clamp((car.v - 6) / 21, 0, 1) : 0, ease(0.8, dt));
+  // Lean: while turning, slide the view toward the inside of the bend (the car drifts to the
+  // outside of the screen), like a game chase cam. Small, smooth, and off while you drag.
+  const W = map.getContainer().clientWidth;
+  cam.lean = lerp(cam.lean || 0, chase ? clamp((cam.followV || 0) * W * 0.003, -W * 0.08, W * 0.08) : 0, ease(2.5, dt));
   // Street-canyon guard: looking across the street would put the camera inside the
   // buildings. Like a game chase cam, slide in toward the car (≈15 m) as the view
   // turns side-on, then cap the tilt so the across-street offset D·sin(pitch)·side
@@ -2446,7 +2616,7 @@ function updateCamera(dt) {
   const H = map.getContainer().clientHeight;
   const KC = (H / 2 / Math.tan(18.43 * DEG)) * ((40075016.686 * Math.cos(car.ll[1] * DEG)) / 512);
   const zSide = Math.log2(KC / 15);
-  const zoom = Math.min(23.5, Math.max(cam.zoom, lerp(cam.zoom, zSide, Math.sqrt(side))));
+  const zoom = Math.min(23.5, Math.max(cam.zoom - 0.6 * cam.speedK, lerp(cam.zoom, zSide, Math.sqrt(side))));
   const D = KC / 2 ** zoom;
   const pitchCap = side * D > 6 ? Math.asin(6 / (side * D)) / DEG : 85;
   map.jumpTo({
@@ -2454,7 +2624,7 @@ function updateCamera(dt) {
     bearing: cam.follow + cam.orbit,
     pitch: Math.min(cam.pitch, pitchCap),
     zoom,
-    padding: { top: H * lerp(cam.pad, 0.12, side), bottom: 0, left: 0, right: 0 },
+    padding: { top: H * lerp(cam.pad + 0.04 * cam.speedK, 0.12, side), bottom: 0, left: Math.max(0, -cam.lean), right: Math.max(0, cam.lean) },
   });
 }
 
@@ -2684,8 +2854,14 @@ function laneIcon(c) {
 
 const OVER_LIMIT = () => (metric() ? 8 / 3.6 : 5 / MS_TO_MPH);   // warn ~5 mph / 8 km/h over
 let lastIcon = '', lastLanes = '', lastThen = '';
+let lastSense = '';
 function updateHUD() {
   $('speed').textContent = Math.round(speedOut(car.v));
+  // What the traffic around you is based on: openpilot's view, or live traffic data.
+  const f = feed.latest(), lead = f?.leads[0];
+  const sense = f ? `openpilot · ${lead ? fmtDist(lead.dRel) : 'clear'}`
+    : trip && traffic ? (flow.level === 'unknown' ? 'Simulated traffic' : `${flow.level[0].toUpperCase()}${flow.level.slice(1)} traffic`) : '';
+  if (sense !== lastSense) { $('senseLine').textContent = sense; $('senseLine').classList.toggle('live', !!f); lastSense = sense; }
   $('odo').textContent = metric() ? `${(car.odo / 1000).toFixed(1)} km` : `${(car.odo / 1609.344).toFixed(1)} mi`;
 
   if (!trip) {
@@ -2839,6 +3015,11 @@ function syncSettingsUI() {
   document.querySelectorAll('#settings .seg').forEach((g) => {
     g.querySelectorAll('button').forEach((b) => b.classList.toggle('on', settings[g.dataset.k] === b.dataset.v));
   });
+  $('qualityNow').textContent = settings.quality === 'auto' ? `now ${qualityLevel()}` : '';
+  $('perceptionSummary').textContent = settings.perceptionUrl
+    ? { live: 'connected', connecting: 'connecting…', lost: 'no signal', off: 'off' }[feed.state] || ''
+    : 'Not set: traffic is simulated';
+  $('setPerception').textContent = settings.perceptionUrl ? 'Change' : 'Connect';
   $('homeName').textContent = settings.home?.name || 'Not set';
   $('workName').textContent = settings.work?.name || 'Not set';
   $('setHome').textContent = settings.home ? 'Change' : 'Set';
@@ -2851,6 +3032,12 @@ function setSetting(k, v) {
   if (k === 'voice') { updateVoiceButton(); if (v) speak('Voice guidance on'); else stopSpeech(); }
   if (k === 'units') { updateUnits(); rerouteTrip(); }   // reroute so spoken distances switch units too
   if (k === 'lighting') applyPreset();
+  if (k === 'quality') {
+    applyQuality();
+    if (pixelRatioFor(v) !== bootPixelRatio) toast('Resolution changes the next time the app starts', 2600);
+  }
+  if (k === 'weather') { particleK = -1; weatherT = 0; if (v === 'live' && weather) weather.lastFetch = 0; }
+  if (k === 'perceptionUrl') feed.setUrl(v);
   if (k.startsWith('avoid')) rerouteTrip();
   if (k === 'trafficMap' && map.getLayer('traffic')) map.setLayoutProperty('traffic', 'visibility', v ? 'visible' : 'none');
   if (k === 'trafficCars') { traffic = v; spawnTraffic(); }
@@ -3208,6 +3395,10 @@ function bindUI() {
   $('setHome').onclick = () => pickPlace('home');
   $('setWork').onclick = () => pickPlace('work');
   $('clearRecents').onclick = () => { localStorage.removeItem(RECENT_KEY); renderChips(); toast('Recent destinations cleared'); };
+  $('setPerception').onclick = () => {
+    const url = prompt('openpilot bridge stream URL (run tools/openpilot_bridge.py on the comma device).\nLeave empty to turn it off.', settings.perceptionUrl || 'http://192.168.43.1:8089/stream');
+    if (url != null) setSetting('perceptionUrl', url.trim());
+  };
   $('setToken').onclick = () => { localStorage.removeItem(TOKEN_KEY); localStorage.removeItem(OFFLINE_ONLY_KEY); location.reload(); };
   $('btnVoice').onclick = () => { setSetting('voice', !settings.voice); toast(settings.voice ? 'Voice guidance on' : 'Voice guidance muted', 1400); };
 
@@ -3415,10 +3606,19 @@ function bindOffline() {
 }
 
 /* ───────────────────────── main loop ───────────────────────── */
-let lastT = performance.now(), hudT = 0;
+// The frame loop runs at the quality preset's frame-rate cap (frames in between are
+// skipped, which saves battery and heat), and feeds real frame times to auto quality.
+let lastT = performance.now(), lastRun = lastT, hudT = 0, budget = 0;
 function loop(t) {
-  const dt = clamp((t - lastT) / 1000, 0, 0.1);
+  const raw = (t - lastT) / 1000;
   lastT = t;
+  if (settings.quality === 'auto' && autoQuality.sample(raw)) applyQuality();
+  const cap = Q().fps;
+  budget += clamp(raw, 0, 0.1);
+  if (cap < 58 && budget < 1 / cap - 0.002) { requestAnimationFrame(loop); return; }
+  budget = cap < 58 ? Math.min(budget - 1 / cap, 1 / cap) : 0;
+  const dt = clamp((t - lastRun) / 1000, 0, 0.1);
+  lastRun = t;
   frame(dt);
   requestAnimationFrame(loop);
 }
@@ -3430,15 +3630,19 @@ function frame(dt) {
   if (driveMode === 'gps') dist = stepGps(dt);
   else if (trip) dist = stepSim(sdt);
   else car.braking = true;
+  updateFlow(dt);
   if (traffic && trip) stepTraffic(sdt);
+  updatePerception(dt);
   stepVoice();
+  updateWeather(dt);
+  stepWetFx();
 
   vehicles.ego?.update({ dist, steer: car.steer, brake: car.braking, lights: LIGHTING[preset].lights, blink: egoBlink() });
   updateRoads();
   refreshGreen(dt);
   refreshDriveTime(dt);
   updateCamera(dt);
-  if (trip || cam.mode === 'orbit') map.triggerRepaint();
+  if (trip || cam.mode === 'orbit' || tracked.some((t) => t.visible)) map.triggerRepaint();
 
   hudT += dt;
   if (hudT > 0.1) { hudT = 0; updateHUD(); }

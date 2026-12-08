@@ -34,6 +34,7 @@
         <div class="ap" id="apLabel">Simulated drive</div>
         <div class="sub" id="apSub">Demo route playback</div>
       </div>
+      <div class="sense" id="senseLine"></div>
       <div class="odo"><b id="odo">0.0 mi</b><span>This drive</span></div>
       <div class="limit dim" id="limitSign"><small>SPEED<br>LIMIT</small><b id="limitVal">25</b></div>
     </div>
@@ -127,6 +128,8 @@
           <div class="row"><span>Voice guidance</span><button class="tog" data-k="voice"></button></div>
           <div class="row"><span>Units</span><div class="seg" data-k="units"><button data-v="mi">Miles</button><button data-v="km">Kilometers</button></div></div>
           <div class="row"><span>Lighting</span><div class="seg" data-k="lighting"><button data-v="auto">Auto</button><button data-v="night">Night</button><button data-v="dusk">Dusk</button><button data-v="day">Day</button></div></div>
+          <div class="row"><span>Weather <small>Live uses Open-Meteo</small></span><div class="seg" data-k="weather"><button data-v="live">Live</button><button data-v="clear">Clear</button><button data-v="rain">Rain</button><button data-v="snow">Snow</button></div></div>
+          <div class="row"><span>Graphics <small id="qualityNow"></small></span><div class="seg" data-k="quality"><button data-v="auto">Auto</button><button data-v="low">Low</button><button data-v="medium">Medium</button><button data-v="high">High</button></div></div>
           <div class="group">Routes</div>
           <div class="row"><span>Avoid tolls</span><button class="tog" data-k="avoidTolls"></button></div>
           <div class="row"><span>Avoid highways</span><button class="tog" data-k="avoidHighways"></button></div>
@@ -136,6 +139,8 @@
           <div class="row"><span>Animated traffic cars</span><button class="tog" data-k="trafficCars"></button></div>
           <div class="row"><span>Drive-time colours when zoomed out</span><button class="tog" data-k="driveTimeMap"></button></div>
           <div class="row"><span>Keep screen on while navigating</span><button class="tog" data-k="keepAwake"></button></div>
+          <div class="group">comma / openpilot</div>
+          <div class="row"><span>Perception stream <small id="perceptionSummary"></small></span><button class="link" id="setPerception">Connect</button></div>
           <div class="group">Offline maps</div>
           <div class="row"><span>Map data</span><div class="seg" data-k="mapData"><button data-v="auto" title="Downloaded maps when there's no internet">Auto</button><button data-v="online">Online</button><button data-v="offline">Downloaded</button></div></div>
           <div class="row"><span>Downloaded states <small id="offlineSummary"></small></span><button class="link" id="openOffline">Manage</button></div>
