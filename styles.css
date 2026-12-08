@@ -55,7 +55,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 
 /* ── turn banner ── */
 #turn {
-  position: absolute; left: 150px; top: 22px; display: flex; align-items: center; gap: 12px;
+  position: absolute; left: 184px; top: 22px; display: flex; align-items: center; gap: 12px;
   padding: 10px 16px 10px 10px; border-radius: 14px; background: rgba(12,14,18,.5);
   backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); border: 1px solid var(--line);
   max-width: 360px;
@@ -63,6 +63,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .turn-ico { width: 42px; height: 42px; border-radius: 50%; background: rgba(62,131,255,.18); color: #fff; display: grid; place-items: center; }
 .turn-ico svg { width: 26px; height: 26px; stroke-width: 2.4; }
 .turn-dist { font-size: 20px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.turn-txt { min-width: 0; }
 .turn-road { font-size: 13px; color: #c9ced6; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 280px; }
 .lanes { display: flex; gap: 3px; margin-top: 6px; }
 .lanes i { width: 24px; height: 26px; border-radius: 5px; display: grid; place-items: center; background: rgba(255,255,255,.06); color: rgba(255,255,255,.3); }
@@ -76,7 +77,10 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 #topright .bars { width: 16px; height: 16px; color: #cfd3da; }
 
 /* ── camera controls ── */
-#camctl { position: absolute; right: 16px; top: 50%; transform: translateY(-50%); display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
+/* top and height are set by fitHud() to the free band on the right; buttons wrap into a
+   second column (to the left) when the band is too short for one. */
+#camctl { position: absolute; right: 16px; top: 50%; display: flex; flex-direction: column; flex-wrap: wrap-reverse; justify-content: center; align-content: flex-start; align-items: flex-end; gap: 8px; pointer-events: none; }
+#camctl > * { pointer-events: auto; }
 #camctl button {
   height: 40px; min-width: 40px; padding: 0 10px; border-radius: 12px; display: flex; align-items: center; justify-content: center; gap: 8px;
   background: var(--card); border: 1px solid var(--line); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
@@ -130,7 +134,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 
 .results {
   position: absolute; left: 0; right: 0; bottom: calc(100% + 8px); padding: 6px; border-radius: 14px;
-  background: var(--card-solid); border: 1px solid var(--line); box-shadow: 0 16px 40px rgba(0,0,0,.5); max-height: 340px; overflow-y: auto; overflow-x: hidden;
+  background: var(--card-solid); border: 1px solid var(--line); box-shadow: 0 16px 40px rgba(0,0,0,.5); max-height: min(340px, calc(var(--cards-top, 400px) - 20px)); overflow-y: auto; overflow-x: hidden;
 }
 .res { width: 100%; display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 10px; text-align: left; }
 .res:hover { background: rgba(255,255,255,.07); }
@@ -178,16 +182,23 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .menu .danger { color: #ff7a7a; }
 
 /* ── settings sheet ── */
-.sheet { position: absolute; inset: 0; z-index: 5; display: grid; place-items: center; background: rgba(0,0,0,.45); }
-.sheet-card { width: min(460px, calc(100vw - 32px)); max-height: calc(100% - 48px); display: flex; flex-direction: column; border-radius: 18px; background: var(--card-solid); border: 1px solid var(--line); box-shadow: 0 24px 60px rgba(0,0,0,.6); }
-.sheet-head { display: flex; align-items: center; justify-content: space-between; padding: 14px 14px 8px 20px; font-size: 17px; }
+/* Panels always fit the screen (any size, either orientation, clear of notches and
+   system bars): the card is never taller than the space it has, and its body scrolls. */
+.sheet {
+  position: absolute; inset: 0; z-index: 5; display: flex; align-items: center; justify-content: center;
+  padding: max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+  background: rgba(0,0,0,.45); overflow: hidden;
+}
+.sheet-card { width: min(460px, 100%); max-width: 100%; max-height: 100%; min-height: 0; display: flex; flex-direction: column; border-radius: 18px; background: var(--card-solid); border: 1px solid var(--line); box-shadow: 0 24px 60px rgba(0,0,0,.6); overflow: hidden; }
+.sheet-head { flex: none; display: flex; align-items: center; justify-content: space-between; padding: 14px 14px 8px 20px; font-size: 17px; }
 .sheet-head .x { width: 34px; height: 34px; border-radius: 9px; display: grid; place-items: center; color: var(--muted); }
 .sheet-head .x:hover { background: rgba(255,255,255,.08); color: var(--text); }
-.sheet-body { overflow-y: auto; padding: 0 12px 14px; }
+.sheet-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; padding: 0 12px 14px; }
 .sheet .group { padding: 16px 8px 6px; font-size: 11px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
-.sheet .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 46px; padding: 4px 8px; border-radius: 10px; font-size: 14px; }
-.sheet .row > span { display: flex; flex-direction: column; min-width: 0; }
-.sheet .row small { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 240px; }
+.sheet .row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; min-height: 46px; padding: 4px 8px; border-radius: 10px; font-size: 14px; }
+.sheet .row > span { display: flex; flex-direction: column; flex: 1 1 120px; min-width: 0; }
+.sheet .row small { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.sheet .row > .seg { margin-left: auto; max-width: 100%; }
 .tog { width: 44px; height: 26px; border-radius: 13px; background: rgba(255,255,255,.14); position: relative; flex: none; transition: background .15s; }
 .tog::after { content: ''; position: absolute; top: 3px; left: 3px; width: 20px; height: 20px; border-radius: 50%; background: #fff; transition: transform .15s; }
 .tog.on { background: var(--blue); }
@@ -241,15 +252,28 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 #gateMsg { color: #ff8080; font-size: 12px; min-height: 14px; }
 
 /* The trip card spans the bottom when there's no room beside it. */
-@media (max-width: 860px) {
+@media (max-width: 960px) {
   #bl { left: auto; right: 16px; bottom: auto; top: 40px; }
   #btnExplore { width: 40px; padding: 0; justify-content: center; font-size: 0; gap: 0; }
   #btnLight { display: none; }
 }
 @media (max-width: 640px) {
   #hint { display: none; }
-  #turn { left: 16px; top: auto; bottom: 150px; }
   #status { width: 120px; }
+}
+@media (max-width: 640px) and (orientation: portrait) {
+  #turn { left: 16px; top: auto; bottom: 150px; }
+}
+@media (max-width: 640px) and (orientation: landscape) {
+  #turn { left: 150px; }
+}
+/* Short screens (phones held sideways): smaller map buttons. */
+@media (max-height: 420px) {
+  #camctl { gap: 6px; }
+  #camctl button { height: 34px; min-width: 34px; border-radius: 10px; }
+  #camctl .sep { display: none; }
+  .pill { height: 34px; }
+  .pill.icon { width: 34px; }
 }
 
 /* Offline maps */
@@ -273,8 +297,8 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .gate-card button.ghost { background: rgba(255,255,255,.08); color: var(--text); font-weight: 600; }
 
 /* car picker */
-.car-card { width: min(600px, calc(100vw - 32px)); }
-.car-stage { position: relative; height: clamp(180px, 34vh, 300px); margin: 0 4px 10px; border-radius: 14px; overflow: hidden; background: radial-gradient(ellipse at 50% 75%, #1a2433 0%, #0b0f16 70%); }
+.car-card { width: min(600px, 100%); }
+.car-stage { position: relative; height: clamp(150px, 34vh, 300px); margin: 0 4px 10px; border-radius: 14px; overflow: hidden; background: radial-gradient(ellipse at 50% 75%, #1a2433 0%, #0b0f16 70%); }
 .car-stage canvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; }
 .car-stage canvas:active { cursor: grabbing; }
 .car-hint { position: absolute; right: 12px; bottom: 9px; font-size: 11px; color: var(--muted); pointer-events: none; }
@@ -284,7 +308,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .swatches { display: flex; flex-wrap: wrap; gap: 10px; padding: 0 8px 14px; }
 .swatches button { width: 30px; height: 30px; border-radius: 50%; box-shadow: inset 0 0 0 1px rgba(255,255,255,.22), 0 0 0 2px transparent; transition: box-shadow .15s; }
 .swatches button.on { box-shadow: inset 0 0 0 1px rgba(255,255,255,.22), 0 0 0 2px var(--card-solid), 0 0 0 4px #fff; }
-.car-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; padding: 0 4px 6px; }
+.car-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(130px, 100%), 1fr)); gap: 8px; padding: 0 4px 6px; }
 .car-tile { display: flex; flex-direction: column; align-items: stretch; gap: 2px; padding: 6px 6px 8px; border-radius: 12px; text-align: left; background: rgba(255,255,255,.04); box-shadow: inset 0 0 0 1px transparent; }
 .car-tile:hover { background: rgba(255,255,255,.07); }
 .car-tile.on { background: rgba(62,131,255,.13); box-shadow: inset 0 0 0 1.5px var(--blue); }
@@ -323,3 +347,17 @@ body.previewing #btnGo {
 }
 body.previewing #btnGo:active { transform: scale(0.97); }
 body.previewing #turn, body.previewing #btnMode { display: none !important; }
+
+/* Short screens (landscape phones and tablets): the picker sits beside the car instead of
+   under it, so the car and the choices are both on screen. */
+@media (max-height: 560px) and (min-width: 600px) {
+  .car-card { width: min(880px, 100%); }
+  .car-card .sheet-body { display: grid; grid-template-columns: minmax(220px, 40%) 1fr; column-gap: 12px; align-items: start; }
+  .car-card .car-stage { grid-column: 1; grid-row: 1 / span 2; position: sticky; top: 0; height: min(240px, calc(100vh - 110px)); }
+  .car-card .car-title, .car-card .swatches { grid-column: 2; }
+  .car-card .car-grid, .car-card .group, .car-card .note, .car-card .row { grid-column: 1 / -1; }
+}
+@media (max-height: 420px) {
+  .sheet-head { padding-top: 8px; padding-bottom: 4px; }
+  .sheet .row { min-height: 40px; }
+}

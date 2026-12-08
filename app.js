@@ -3084,7 +3084,49 @@ function startAppUpdates() {
 }
 
 /* ───────────────────────── UI wiring ───────────────────────── */
+// Keep the on-map controls on screen and out of each other's way at any screen size: the
+// camera buttons fit between the top-right buttons and the trip card (wrapping into a second
+// column when there isn't room), and the map credit, drive-time legend and search results
+// stay clear of the card.
+function fitHud() {
+  const vp = $('viewport').getBoundingClientRect();
+  const H = vp.height, W = vp.width;
+  const rect = (id) => { const el = $(id); if (!el || el.classList.contains('hidden') || !el.offsetParent) return null; const r = el.getBoundingClientRect(); return { top: r.top - vp.top, bottom: r.bottom - vp.top, left: r.left - vp.left, right: r.right - vp.left }; };
+  const card = rect('tripCard');
+  $('viewport').style.setProperty('--cards-top', `${card ? card.top : H}px`);
+
+  const cam = $('camctl');
+  const kids = [...cam.children].filter((c) => c.offsetParent);
+  const camW = Math.max(...kids.map((c) => c.offsetWidth || 0), 40);
+  const need = kids.reduce((h, c) => h + c.offsetHeight, 0) + 8 * Math.max(0, kids.length - 1);
+  const tr = rect('topright'), bl = rect('bl');
+  let top = Math.max(12, (tr?.bottom ?? 0) + 10);
+  if (bl && bl.top < H / 2 && bl.right > W - 16 - camW - 8) top = Math.max(top, bl.bottom + 10);
+  // Width of the buttons when they fill a band of height h (one column, or more side by side).
+  const widthIn = (h) => { const cols = Math.max(1, Math.ceil(need / Math.max(40, h))); return cols * camW + (cols - 1) * 8; };
+  let bottom = H - 40;                                       // clear of the map credit
+  if (card && card.top < bottom && card.right > W - 16 - widthIn(bottom - top) - 8) bottom = Math.min(bottom, card.top - 10);
+  cam.style.top = `${top}px`;
+  cam.style.height = `${Math.max(48, bottom - top)}px`;
+
+  // The turn banner shrinks to stay clear of the buttons at the top right.
+  const turn = $('turn');
+  turn.style.maxWidth = '';
+  const tb = rect('turn');
+  if (tb && bl && bl.top < tb.bottom && bl.bottom > tb.top && bl.left < tb.right + 10) turn.style.maxWidth = `${Math.max(180, bl.left - 10 - tb.left)}px`;
+
+  const attrib = document.querySelector('.mapboxgl-ctrl-bottom-right');
+  const under = card && card.right > W - 60;
+  if (attrib) attrib.style.bottom = under ? `${H - card.top + 6}px` : '';
+  $('driveLegend').style.bottom = card ? `${H - card.top + 10}px` : '';
+}
+
 function bindUI() {
+  fitHud();
+  addEventListener('resize', fitHud);
+  const ro = new ResizeObserver(() => fitHud());
+  for (const id of ['cards', 'tripCard', 'bl', 'topright', 'camctl']) ro.observe($(id));
+  map.on('load', fitHud);
   bindBackButton();
   renderChips();
   renderCats();
