@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import { buildVehicle, prepareVehicle, loadCustomModel, studioEnvironment, CARS, CAR_COLORS, CAR_BY_ID, DEFAULT_CAR, CarPreview } from './vehicles.js';
-import { Scenery, signalPhase, forceGreen } from './scenery.js';
+import { Scenery, signalPhase, forceGreen, holdSignal } from './scenery.js';
 import { addRoadLayers, roadFeatures, roadEmpty, roadside } from './roads.js';
 import { startUpdater, describeUpdate, UPDATES_SUPPORTED } from './updater.js';
 import { OFFLINE_SUPPORTED, OfflineMaps, STATES, statesAt, fmtBytes, offlineStyle } from './offline.js';
@@ -675,6 +675,7 @@ async function boot() {
       map._render?.();
     },
     lanesOf: (n) => lanesOf(n, n.d), npcSide: (n) => npcSide(n),
+    setDriveMode: (m) => setDriveMode(m, { quiet: true }),
   };
   map.addControl(new mapboxgl.AttributionControl({ compact: true }), 'bottom-right');
   setInteractive(false);
@@ -2070,6 +2071,31 @@ function stepSim(dt) {
   return step;
 }
 
+// Live GPS: the next light does what you do. Slowing to stop for it turns it red (amber
+// first if it was green); driving up to it at speed, or pulling away from it, turns it green.
+// Traffic around you obeys the same light.
+const LIGHT_AHEAD = 130;   // metres before the stop line where the light starts following you
+function lightsFollowDriver(dt) {
+  const st = trip.lightFollow ??= { v: car.v, a: 0 };
+  // Smoothed speed and acceleration (GPS speed is noisy and arrives about once a second).
+  const v = lerp(st.v, car.v, ease(2, dt));
+  st.a = lerp(st.a, (v - st.v) / Math.max(dt, 1e-3), ease(2.2, dt));
+  st.v = v;
+  const sig = nextSignal(car.d, 1);
+  if (!sig) return;
+  const toLine = sig.d - STOP_LINE - car.d;
+  if (toLine > LIGHT_AHEAD) return;
+  const a = st.a, held = sig.hold?.want;
+  const stopsAt = a < -0.3 ? toLine - (v * v) / (2 * -a) : Infinity;   // where braking like this ends
+  let want = null;
+  if (v < 2.2 && toLine < 35) want = v > 0.8 && a > 0.4 ? 'go' : 'stop';                // waiting, or setting off
+  else if (a < -0.7 && toLine < 100 && stopsAt > -8 && stopsAt < 30) want = 'stop';     // braking for it
+  else if (held === 'stop' && v > 2.2 && a > 0.3) want = 'go';                            // pulling away
+  else if (v > 7 && a > -0.5) want = 'go';                                                // driving through
+  else if (toLine < 12 && v > 4) want = 'go';                                             // already at it
+  if (want) holdSignal(sig, want, sceneClock);
+}
+
 function stepGps(dt) {
   if (!gpsFix) return 0;
   const k = ease(4, dt);
@@ -2096,6 +2122,7 @@ function stepGps(dt) {
       toast('Rerouting…');
       rerouteTrip();
     }
+    lightsFollowDriver(dt);
     if (trip.stops.length && car.d > trip.legEnds[trip.legIdx] - 20) reachStop();
     if (trip.route.length - car.d < 15) arrive();
   } else {

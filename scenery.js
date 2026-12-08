@@ -30,13 +30,40 @@ const toLL = (x, y, ref) => {
 };
 
 /** Phase of a signal at time t (s): 'g' | 'a' | 'r'. */
-export function signalPhase(sig, t) {
+function cyclePhase(sig, t) {
   const p = ((t + sig.off) % SIGNAL.cycle + SIGNAL.cycle) % SIGNAL.cycle;
   return p < SIGNAL.green ? 'g' : p < SIGNAL.green + SIGNAL.amber ? 'a' : 'r';
 }
+export function signalPhase(sig, t) {
+  const h = sig.hold;
+  if (!h) return cyclePhase(sig, t);
+  if (h.want === 'go') return 'g';
+  return h.from === 'g' && t - h.t < SIGNAL.amber ? 'a' : 'r';   // a green goes amber first
+}
 /** Make a signal turn green now (used when the car has waited long enough at a red). */
 export function forceGreen(sig, t) {
+  sig.hold = null;
   sig.off = -t % SIGNAL.cycle;
+}
+/**
+ * Take over a signal from its timer: 'go' turns it green now; 'stop' turns it red (through
+ * amber if it was green). Used with live GPS so the lights follow how you actually drive.
+ */
+export function holdSignal(sig, want, t) {
+  if (sig.hold?.want === want) return;
+  sig.hold = { want, t, from: signalPhase(sig, t) };
+}
+
+// Roughly California: its outline as [lon, lat] (the Nevada line runs diagonally).
+const CALIFORNIA = [[-124.5, 42], [-120, 42], [-120, 39], [-114.6, 35.0], [-114.4, 34.1], [-114.7, 32.7],
+  [-117.1, 32.5], [-118.6, 33.0], [-121.0, 34.3], [-122.6, 36.7], [-123.9, 39.2], [-124.6, 40.4]];
+export function inCalifornia([lon, lat]) {
+  let inside = false;
+  for (let i = 0, j = CALIFORNIA.length - 1; i < CALIFORNIA.length; j = i++) {
+    const [xi, yi] = CALIFORNIA[i], [xj, yj] = CALIFORNIA[j];
+    if ((yi > lat) !== (yj > lat) && lon < ((xj - xi) * (lat - yi)) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
 }
 
 /* ───────────────────────── models ───────────────────────── */
@@ -377,7 +404,14 @@ export class Scenery {
     }
     const nearJunction = (d) => ints.some((it) => it.branches >= 3 && Math.abs(it.d - d) < 17);
     const lat0 = route.ref[1];
+    const california = inCalifornia(route.ref);
+    let palmDue = 0.35;                                    // California: exactly 70% palms
     const kindFor = (r) => {
+      if (california) {
+        palmDue += 0.7;
+        if (palmDue >= 1) { palmDue -= 1; return 'palm'; }
+        return r < 0.34 ? 'columnar' : r < 0.67 ? 'deciduous' : 'deciduous2';
+      }
       if (Math.abs(lat0) < 34 && r < 0.35) return 'palm';
       if (Math.abs(lat0) > 44 && r < 0.4) return 'conifer';
       if (r < 0.12) return 'conifer';
