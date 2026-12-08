@@ -84,7 +84,7 @@ if (!process.argv.includes('--vendor-only')) {
   const www = join(root, 'www');
   rmSync(www, { recursive: true, force: true });
   mkdirSync(www);
-  for (const f of ['index.html', 'app.js', 'scenery.js', 'roads.js', 'updater.js', 'vehicles.js', 'offline.js', 'styles.css', 'icon.svg']) {
+  for (const f of ['index.html', 'app.js', 'scenery.js', 'roads.js', 'updater.js', 'drivetime.js', 'vehicles.js', 'offline.js', 'styles.css', 'icon.svg']) {
     if (existsSync(join(root, f))) cpSync(join(root, f), join(www, f));
   }
   cpSync(vendorDir, join(www, 'vendor'), { recursive: true });

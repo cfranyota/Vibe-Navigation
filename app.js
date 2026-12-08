@@ -4,6 +4,7 @@ import { buildVehicle, prepareVehicle, loadCustomModel, studioEnvironment, CARS,
 import { Scenery, signalPhase, forceGreen, holdSignal } from './scenery.js';
 import { addRoadLayers, roadFeatures, roadEmpty, roadside } from './roads.js';
 import { startUpdater, describeUpdate, UPDATES_SUPPORTED } from './updater.js';
+import { addDriveTimeLayers, DriveTime } from './drivetime.js';
 import { OFFLINE_SUPPORTED, OfflineMaps, STATES, statesAt, fmtBytes, offlineStyle } from './offline.js';
 
 // Inside the Android app (Capacitor) these native plugins replace the browser APIs
@@ -44,6 +45,7 @@ const CAM_MODES = {
   orbit: { label: 'Orbit', pitch: 66, zoom: 20.5, pad: 0.16 },
 };
 const CAM_ORDER = ['chase', 'high', 'orbit'];
+const ZOOM_MIN = 9;   // following the car you can zoom out to about 20 miles across
 // Traffic is a mix of what's actually on US roads, weighted roughly by how common each is.
 // Every time a car comes back into view it's a new model in a new colour.
 const TRAFFIC_MIX = [
@@ -83,6 +85,7 @@ const DEFAULT_SETTINGS = {
   voice: true, units: 'mi', lighting: 'night',
   avoidTolls: false, avoidHighways: false, avoidFerries: false,
   trafficMap: true, trafficCars: true, keepAwake: true, home: null, work: null,
+  driveTimeMap: true, // drive-time colours around you when zoomed out (online)
   autoUpdate: true,  // install new builds from GitHub by themselves (Android app)
   mapData: 'auto',   // auto: downloaded maps when there's no internet; or always 'online' / 'offline'
   carModel: DEFAULT_CAR, carColor: 'pearl', customName: '', customFlip: false,
@@ -284,6 +287,7 @@ const cam = {
 };
 const vehicles = { ego: null, npcs: [] };
 let scenery = null;
+let driveTime = null;  // drive-time colour bands (drivetime.js), online only
 let sceneClock = 0;   // seconds; drives the traffic-light cycle (runs with the simulation)
 
 /* ───────────────────────── 3D vehicle layer (three.js) ───────────────────────── */
@@ -676,6 +680,7 @@ async function boot() {
     },
     lanesOf: (n) => lanesOf(n, n.d), npcSide: (n) => npcSide(n),
     setDriveMode: (m) => setDriveMode(m, { quiet: true }),
+    get driveTime() { return driveTime; }, startNavigation: () => startNavigation(),
   };
   map.addControl(new mapboxgl.AttributionControl({ compact: true }), 'bottom-right');
   setInteractive(false);
@@ -738,6 +743,9 @@ function onStyleLoad() {
       filter: ['in', ['get', 'class'], ['literal', GREEN_CLASSES]],
       paint: { 'fill-color': '#5c8f3d', 'fill-opacity': ['interpolate', ['linear'], ['zoom'], 13, 0, 15, 0.5] },
     });
+    addDriveTimeLayers(map);
+    driveTime ||= new DriveTime(map, TOKEN);
+    driveTime.restore();
   }
   map.addSource('nd-road', { type: 'geojson', data: roadEmpty(), tolerance: 0.05, buffer: 16 });
   roadShown = false;
@@ -936,13 +944,16 @@ async function navigateTo(place, { keepSpeed = false, stops = [] } = {}) {
   catch (err) { toast(err.message || 'Routing failed'); return false; }
   if (routes[0].geometry.coordinates.length < 2) { toast('You are already there'); return false; }
 
-  startTrip(place, routes[0], { stops, alts: routes.slice(1), keepSpeed, from });
+  // A new destination while not driving one: show the route from above first; Go starts it.
+  const preview = !keepSpeed && (!trip || trip.arrived || !!trip.preview);
+  startTrip(place, routes[0], { stops, alts: routes.slice(1), keepSpeed, from, preview });
   if (place.name !== 'Dropped pin' && !keepSpeed) remember(place);
   if (place.name === 'Dropped pin') {
     reverseName(place.lngLat).then((n) => { if (n && trip && trip.dest === place.lngLat) { trip.name = n; place.name = n; updateDestName(); } });
   }
   if (!keepSpeed && trip.alts.length) {
-    toast(`${trip.alts.length} other route${trip.alts.length > 1 ? 's' : ''} · tap the pin button to compare`, 3200);
+    toast(preview ? `${trip.alts.length} other route${trip.alts.length > 1 ? 's' : ''} in grey · tap one to use it`
+      : `${trip.alts.length} other route${trip.alts.length > 1 ? 's' : ''} · tap the pin button to compare`, 3200);
   }
   return true;
 }
@@ -951,7 +962,7 @@ function rerouteTrip() {
   if (trip) return navigateTo(trip.place, { keepSpeed: true, stops: trip.stops });
 }
 
-function startTrip(place, r, { stops = [], alts = [], keepSpeed = false, from = null, keepD = false } = {}) {
+function startTrip(place, r, { stops = [], alts = [], keepSpeed = false, from = null, keepD = false, preview = false } = {}) {
   const route = new Route(r.geometry.coordinates, { smooth: true });
   const nseg = route.pts.length - 1;
   const ann = (key) => r.legs.flatMap((l) => l.annotation?.[key] || []);
@@ -983,6 +994,7 @@ function startTrip(place, r, { stops = [], alts = [], keepSpeed = false, from = 
     duration: r.duration, typical: r.duration_typical ?? null, alts,
     arrived: false, trim: -1, cong, corners, junctions: buildJunctions(route, r.legs, corners),
     signals: [], sigWait: 0,
+    preview, starting: false,   // preview: shown from above until Go; starting: camera flying down
     lanes, ribbon: ribbonGeometry(route, lanes),
     limitAt(d) { return this.limits[Math.min(this.limits.length - 1, this.route.index(d))]; },
   };
@@ -1012,7 +1024,8 @@ function startTrip(place, r, { stops = [], alts = [], keepSpeed = false, from = 
   setAlts();
   spawnTraffic();
   setTripUI(true);
-  if (cam.idleView) { cam.idleView = false; if (cam.mode !== 'explore') setCamMode('chase'); }
+  if (preview) { cam.idleView = false; if (!keepD) routeOverview(); }
+  else if (cam.idleView) { cam.idleView = false; if (cam.mode !== 'explore') setCamMode('chase'); }
   updateWakeLock();
 }
 
@@ -1136,7 +1149,7 @@ function switchToAlt(i) {
   if (!trip?.alts[i]) return;
   const alt = trip.alts[i];
   const others = trip.alts.filter((_, k) => k !== i).concat([trip.raw]);
-  startTrip(trip.place, alt, { stops: trip.stops, alts: others, keepSpeed: true, keepD: true });
+  startTrip(trip.place, alt, { stops: trip.stops, alts: others, keepSpeed: true, keepD: true, preview: trip.preview });
   toast('Switched route');
 }
 
@@ -2030,6 +2043,7 @@ function egoBlink() {
 
 function stepSim(dt) {
   const r = trip.route;
+  if (trip.preview || trip.starting) { car.v = 0; car.braking = true; return 0; }   // waiting for Go
   let target = trip.arrived ? 0 : plannedSpeed(trip, car.d, 1);
   for (const n of vehicles.npcs) {
     if (!onRoad(n) || n.dir !== 1 || n.d < car.d) continue;
@@ -2218,6 +2232,35 @@ function recenter() {
   setCamMode(cam.mode === 'explore' ? cam.prevMode || 'chase' : cam.mode);
 }
 
+// Go: leave the overview, fly down behind the car into the street view, then drive.
+function startNavigation() {
+  if (!trip?.preview) return;
+  trip.preview = false;
+  trip.starting = true;
+  setTripUI(true);
+  showAlts(false);
+  popup?.remove();
+  cam.idleView = false;
+  if (cam.mode !== 'explore') enterExplore();
+  setInteractive(false);
+  const m = CAM_MODES.chase, H = map.getContainer().clientHeight;
+  const t = trip;
+  map.flyTo({
+    center: car.ll, zoom: m.zoom, pitch: m.pitch, bearing: car.heading / DEG,
+    padding: { top: H * m.pad, bottom: 0, left: 0, right: 0 },
+    duration: 2800, curve: 1.25, essential: true,
+  });
+  map.once('moveend', () => {
+    if (trip !== t) return;
+    cam.follow = car.heading / DEG;
+    cam.prevMode = 'chase';
+    leaveExplore();
+    setCamMode('chase');
+    t.starting = false;
+    updateWakeLock();
+  });
+}
+
 function routeOverview() {
   if (!trip) return;
   enterExplore();
@@ -2293,14 +2336,24 @@ function bindCameraInput() {
   el.addEventListener('pointerup', cancelPress, true);
   el.addEventListener('pointercancel', cancelPress, true);
 
+  // Following the car: one finger (or the left mouse button) pans, which frees the camera
+  // (Recenter brings it back); two fingers pinch to zoom, twist to turn the view around the
+  // car and slide up/down together to tilt; right-drag (or Ctrl-drag) turns and tilts too.
+  // In the free map, Mapbox's own gestures do all of this.
+  let twist0 = 0, mid0 = null, orbit0 = 0, pitch0 = 0, panning = null;
+  const two = () => {
+    const [a, b] = [...pts.values()];
+    return { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, ang: Math.atan2(b.y - a.y, b.x - a.x), mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2 };
+  };
   el.addEventListener('pointerdown', (e) => {
     if (cam.mode === 'explore') return;
-    if (e.pointerType === 'mouse' && e.button !== 0) return;
-    pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    el.setPointerCapture(e.pointerId);
+    if (e.pointerType === 'mouse' && e.button !== 0 && e.button !== 2) return;
+    pts.set(e.pointerId, { x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY, turn: e.button === 2 || e.ctrlKey });
+    try { el.setPointerCapture(e.pointerId); } catch { /* synthetic or already released */ }
+    panning = null;
     if (pts.size === 2) {
-      const [a, b] = [...pts.values()];
-      pinch0 = Math.hypot(a.x - b.x, a.y - b.y) || 1; zoom0 = cam.tZoom;
+      const g = two();
+      pinch0 = g.d; zoom0 = cam.tZoom; twist0 = g.ang; mid0 = [g.mx, g.my]; orbit0 = cam.tOrbit; pitch0 = cam.tPitch;
     }
     cam.dragging = true;
     hideHint();
@@ -2310,23 +2363,43 @@ function bindCameraInput() {
     if (!p) return;
     const dx = e.clientX - p.x, dy = e.clientY - p.y;
     p.x = e.clientX; p.y = e.clientY;
+    if (panning === e.pointerId) { map.panBy([-dx, -dy], { duration: 0 }); return; }
     if (pts.size === 1) {
-      cam.tOrbit += dx * 0.3;
-      cam.tPitch = clamp(cam.tPitch - dy * 0.2, 0, 85);
-      cam.pitch = cam.tPitch;
+      if (p.turn) {
+        if (Math.hypot(e.clientX - p.x0, e.clientY - p.y0) > 6) popup?.remove();   // a right-drag, not a right-click
+        cam.tOrbit += dx * 0.3;
+        cam.tPitch = clamp(cam.tPitch - dy * 0.2, 0, 85);
+        cam.pitch = cam.tPitch;
+      } else if (Math.hypot(e.clientX - p.x0, e.clientY - p.y0) > 8 && cam.mode !== 'explore') {
+        // Start panning: hand the camera to the free map and move it with the finger.
+        enterExplore();
+        panning = e.pointerId;
+        cam.dragging = false;
+        map.panBy([p.x0 - e.clientX, p.y0 - e.clientY], { duration: 0 });
+        return;
+      }
     } else if (pts.size === 2) {
-      const [a, b] = [...pts.values()];
-      cam.tZoom = clamp(zoom0 + Math.log2(Math.hypot(a.x - b.x, a.y - b.y) / pinch0), 15, 23);
+      const g = two();
+      cam.tZoom = clamp(zoom0 + Math.log2(g.d / pinch0), ZOOM_MIN, 23);
+      cam.tOrbit = orbit0 - wrapPi(g.ang - twist0) / DEG;
+      cam.tPitch = clamp(pitch0 - (g.my - mid0[1]) * 0.25, 0, 85);
+      cam.pitch = lerp(cam.pitch, cam.tPitch, 0.5);
     }
     updateRecenter();
   });
-  const up = (e) => { pts.delete(e.pointerId); if (!pts.size) cam.dragging = false; };
+  const up = (e) => {
+    pts.delete(e.pointerId);
+    if (panning === e.pointerId) panning = null;
+    if (pts.size === 1) { const [q] = pts.values(); q.x0 = q.x; q.y0 = q.y; }   // a lifted finger: don't jump
+    if (!pts.size) cam.dragging = false;
+  };
   el.addEventListener('pointerup', up);
   el.addEventListener('pointercancel', up);
+  el.addEventListener('contextmenu', (e) => { if (cam.mode !== 'explore') e.preventDefault(); });
   el.addEventListener('wheel', (e) => {
     if (cam.mode === 'explore') return;
     e.preventDefault();
-    cam.tZoom = clamp(cam.tZoom - e.deltaY * (e.ctrlKey ? 0.01 : 0.0022), 15, 23);
+    cam.tZoom = clamp(cam.tZoom - e.deltaY * (e.ctrlKey ? 0.01 : 0.0022), ZOOM_MIN, 23);
     updateRecenter();
     hideHint();
   }, { passive: false });
@@ -2340,6 +2413,7 @@ function bindCameraInput() {
     if (k === 'escape') return closeSettings();
     if (k === 'm') return cam.mode === 'explore' ? recenter() : enterExplore();
     if (k === 'r') return recenter();
+    if (k === 'enter' && trip?.preview) return startNavigation();
     if (k === ' ') { e.preventDefault(); return togglePlay(); }
     if (k === 'l') return cyclePreset();
     if (cam.mode === 'explore') return;
@@ -2348,8 +2422,8 @@ function bindCameraInput() {
     else if (k === 'arrowright' || k === 'd') cam.tOrbit += 10;
     else if (k === 'arrowup' || k === 'w') cam.tPitch = clamp(cam.tPitch + 4, 0, 85);
     else if (k === 'arrowdown' || k === 's') cam.tPitch = clamp(cam.tPitch - 4, 0, 85);
-    else if (k === '=' || k === '+') cam.tZoom = clamp(cam.tZoom + 0.3, 15, 23);
-    else if (k === '-' || k === '_') cam.tZoom = clamp(cam.tZoom - 0.3, 15, 23);
+    else if (k === '=' || k === '+') cam.tZoom = clamp(cam.tZoom + 0.3, ZOOM_MIN, 23);
+    else if (k === '-' || k === '_') cam.tZoom = clamp(cam.tZoom - 0.3, ZOOM_MIN, 23);
     else return;
     e.preventDefault();
     updateRecenter();
@@ -2404,7 +2478,7 @@ function onContextMenu(e) {
   const ll = [e.lngLat.lng, e.lngLat.lat];
   const el = document.createElement('div');
   el.className = 'ctx';
-  el.innerHTML = '<button data-a="go">Navigate here</button>' +
+  el.innerHTML = `<button data-a="go">${trip && !trip.preview && !trip.arrived ? 'Navigate here' : 'Route here'}</button>` +
     (trip ? '<button data-a="stop">Add as a stop</button>' : '') +
     '<button data-a="home">Save as Home</button><button data-a="work">Save as Work</button>' +
     '<button data-a="move">Place car here</button>';
@@ -2556,7 +2630,7 @@ function stopSpeech() {
 }
 
 function stepVoice() {
-  if (!trip) return;
+  if (!trip || trip.preview || trip.starting) return;
   while (trip.voiceIdx < trip.voice.length && trip.voice[trip.voiceIdx].d <= car.d) {
     const v = trip.voice[trip.voiceIdx++];
     if (car.d - v.d < 60) speak(v.text);   // skip prompts already driven past (reroutes, fast-forward)
@@ -2658,6 +2732,9 @@ function savePlace(kind, p) {
 
 function setTripUI(active) {
   editingDest = false;
+  const previewing = active && !!trip?.preview;
+  document.body.classList.toggle('previewing', previewing);
+  $('btnEnd').textContent = previewing ? 'Cancel' : 'End';
   pickFor = null;
   $('whereTitle').textContent = 'Where are you going?';
   $('search').placeholder = 'Search a place or address';
@@ -2915,6 +2992,7 @@ function bindUI() {
 
   $('btnEnd').onclick = endTrip;
   $('btnOverview').onclick = routeOverview;
+  $('btnGo').onclick = startNavigation;
   $('btnMore').onclick = () => $('moreMenu').classList.toggle('hidden');
   $('mReroute').onclick = () => { $('moreMenu').classList.add('hidden'); rerouteTrip(); };
   $('mFind').onclick = editDestination;
@@ -2941,8 +3019,12 @@ function bindUI() {
 
   $('btnRecenter').onclick = recenter;
   $('btnCam').onclick = cycleCam;
-  $('btnZoomIn').onclick = () => { cam.tZoom = clamp(cam.tZoom + 0.5, 15, 23); updateRecenter(); };
-  $('btnZoomOut').onclick = () => { cam.tZoom = clamp(cam.tZoom - 0.5, 15, 23); updateRecenter(); };
+  const zoomBy = (z) => {
+    if (cam.mode === 'explore') map.easeTo({ zoom: map.getZoom() + z, duration: 300 });
+    else { cam.tZoom = clamp(cam.tZoom + z, ZOOM_MIN, 23); updateRecenter(); }
+  };
+  $('btnZoomIn').onclick = () => zoomBy(0.5);
+  $('btnZoomOut').onclick = () => zoomBy(-0.5);
   $('btnPlay').onclick = togglePlay;
   $('btnSpeed').onclick = () => {
     simMul = simMul >= 8 ? 1 : simMul * 2;
@@ -3157,11 +3239,23 @@ function frame(dt) {
   vehicles.ego?.update({ dist, steer: car.steer, brake: car.braking, lights: LIGHTING[preset].lights, blink: egoBlink() });
   updateRoads();
   refreshGreen(dt);
+  refreshDriveTime(dt);
   updateCamera(dt);
   if (trip || cam.mode === 'orbit') map.triggerRepaint();
 
   hudT += dt;
   if (hudT > 0.1) { hudT = 0; updateHUD(); }
+}
+
+// Drive-time colours: around you whenever you're not driving a route (including while
+// previewing one), fading in as you zoom out.
+let driveT = 0;
+function refreshDriveTime(dt) {
+  if ((driveT -= dt) > 0 || !map) return;
+  driveT = 1;
+  const wanted = mapMode === 'online' && settings.driveTimeMap && (!trip || !!trip.preview || trip.arrived);
+  driveTime?.update(gpsPos || car.ll, wanted);
+  $('driveLegend').classList.toggle('hidden', !(wanted && driveTime?.data && map.getZoom() < 14.2));
 }
 
 /* ───────────────────────── start ───────────────────────── */

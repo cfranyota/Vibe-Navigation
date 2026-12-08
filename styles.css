@@ -295,3 +295,31 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 
 /* Settings that only apply inside the Android app. */
 body:not(.native) .native-only { display: none; }
+
+/* Drive-time legend (zoomed-out map). */
+.drive-legend {
+  position: absolute; left: 50%; bottom: 22px; transform: translateX(-50%); z-index: 4;
+  padding: 8px 14px 6px; border-radius: 14px; background: rgba(14, 17, 23, 0.78);
+  backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+  color: #e8ecf3; font-size: 12px; pointer-events: none; min-width: 240px;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.35); transition: opacity 0.3s;
+}
+.drive-legend.hidden { opacity: 0; visibility: hidden; }
+.drive-legend > span { font-weight: 600; letter-spacing: 0.02em; }
+.drive-legend .bar {
+  height: 7px; border-radius: 4px; margin: 6px 0 3px;
+  background: linear-gradient(90deg, #ff3a66 0%, #ff4f7e 20%, #cf5cc8 40%, #8f6cf0 60%, #5d7dff 80%, #2f7bff 100%);
+}
+.drive-legend .ticks { display: flex; justify-content: space-between; font-size: 10.5px; opacity: 0.8; }
+.drive-legend .ticks i { font-style: normal; }
+
+/* Route preview: a big Go button; the turn banner waits until you start. */
+#btnGo { display: none; }
+body.previewing #btnGo {
+  display: inline-flex; align-items: center; justify-content: center;
+  flex: 2; height: 38px; padding: 0 22px; border: 0; border-radius: 10px; cursor: pointer;
+  background: #2f7bff; color: #fff; font: inherit; font-size: 17px; font-weight: 700; letter-spacing: 0.03em;
+  box-shadow: 0 4px 18px rgba(47, 123, 255, 0.45);
+}
+body.previewing #btnGo:active { transform: scale(0.97); }
+body.previewing #turn, body.previewing #btnMode { display: none !important; }

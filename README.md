@@ -18,8 +18,9 @@ You can also pass it once as `?token=pk.…`.
 
 ## Navigating
 
-The app asks for your location on start. Type where you're going in **Where are you going?** (Enter takes the top match) and it routes from where you are, then follows your GPS. **Simulate** on the trip card previews the drive along the route; **Live GPS** goes back to following you.
+The app asks for your location on start. Type where you're going in **Where are you going?** (Enter takes the top match), pick a quick place, or long-press the map to drop a pin. The route first shows from high up with its time, distance and any alternates; tap **Go** (or press Enter) and the camera flies down behind the car into the street view and navigation starts. **Cancel** drops the preview. Once you're under way, the app follows your GPS. **Simulate** on the trip card previews the drive along the route; **Live GPS** goes back to following you.
 
+- **Drive-time map**: zoom out while you're not driving a route (or while previewing one) and everywhere within 10 miles of you is coloured by how long it takes to drive there right now, with live traffic: pinkish red for 0–10 minutes, through purple, to blue for the farthest places (about 50 minutes). It refreshes every 10 minutes and as you move, needs internet, and can be turned off in Settings. Grey gaps are places with no roads, like parks.
 - **Voice guidance**: spoken turn prompts from Mapbox. Mute with the speaker button or `V`.
 - **Lane guidance**: lane arrows under the turn banner as a turn gets close, plus a "Then" icon when two turns come back to back.
 - **Live traffic**: routes and arrival times use current traffic. The route line turns amber or red where it's slow, the trip card shows the delay versus a typical day, and slow roads across the city are drawn on the map. Turn that off in Settings.
@@ -125,8 +126,11 @@ The app checks for a newer release when it starts, every four hours and when you
 
 | Input | Action |
 | --- | --- |
-| Drag | Orbit the camera around the car (left/right) and tilt (up/down) |
-| Scroll / pinch | Zoom |
+| One-finger drag / mouse drag | Move around the map freely (Recenter brings the camera back to the car) |
+| Pinch / scroll | Zoom, from street level out to about 20 miles across |
+| Two-finger twist | Turn the view (around the car, or anywhere in the free map) |
+| Two fingers up/down | Tilt the camera |
+| Right-drag / Ctrl-drag | Turn and tilt with a mouse |
 | Double-click, R | Recenter behind the car |
 | C | Cycle camera: Chase, High, Orbit |
 | M | Free map mode (normal Mapbox pan/rotate) |
@@ -135,7 +139,8 @@ The app checks for a newer release when it starts, every four hours and when you
 | Arrows / WASD | Orbit and tilt |
 | / | Search for a destination |
 | V | Mute or unmute voice guidance |
-| Right-click / long-press map | Navigate here, add as a stop, save as Home/Work, or place the car here |
+| Right-click / long-press map | Drop a pin: route here (preview, then Go), add as a stop, save as Home/Work, or place the car here |
+| Enter (previewing a route) | Go |
 
 ## Files
 
@@ -144,6 +149,7 @@ The app checks for a newer release when it starts, every four hours and when you
 - `app.js`: map, routing (Directions API), search (Search Box API), driving simulation, traffic, camera
 - `vehicles.js`: the car catalogue, the procedural body and wheel generator, the picker's turntable preview, and `.glb` import
 - `scenery.js`: trees, traffic lights, bushes and grass along the route
+- `drivetime.js`: the drive-time colour map (Mapbox Isochrone API, live traffic)
 - `updater.js`: checks GitHub for a newer build and installs it (native side: `android/.../update/`)
 - `roads.js`: the drawn road: asphalt, lane markings, curbs, sidewalks, barriers, crosswalks
 - `offline.js`: US state list and the map style used for downloaded maps

@@ -104,6 +104,7 @@
           <div class="trip-actions">
             <button id="btnOverview" class="ic" title="Overview and other routes"><svg viewBox="0 0 24 24"><path d="M12 21s6-5.3 6-11a6 6 0 0 0-12 0c0 5.7 6 11 6 11z"/><path d="M12 7v6M9 10h6"/></svg></button>
             <button id="btnMode" class="mode"></button>
+            <button id="btnGo" class="go">Go</button>
             <button id="btnEnd" class="end">End</button>
             <button id="btnMore" class="ic" title="More"><svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1" fill="currentColor"/><circle cx="12" cy="12" r="1" fill="currentColor"/><circle cx="19" cy="12" r="1" fill="currentColor"/></svg></button>
           </div>
@@ -133,6 +134,7 @@
           <div class="group">Map</div>
           <div class="row"><span>Live traffic on the map</span><button class="tog" data-k="trafficMap"></button></div>
           <div class="row"><span>Animated traffic cars</span><button class="tog" data-k="trafficCars"></button></div>
+          <div class="row"><span>Drive-time colours when zoomed out</span><button class="tog" data-k="driveTimeMap"></button></div>
           <div class="row"><span>Keep screen on while navigating</span><button class="tog" data-k="keepAwake"></button></div>
           <div class="group">Offline maps</div>
           <div class="row"><span>Map data</span><div class="seg" data-k="mapData"><button data-v="auto" title="Downloaded maps when there's no internet">Auto</button><button data-v="online">Online</button><button data-v="offline">Downloaded</button></div></div>
@@ -192,7 +194,12 @@
     </div>
 
     <div id="toast"></div>
-    <div id="hint">Drag to orbit · Scroll to zoom · Right-click or long-press the map to drop a destination</div>
+    <div id="driveLegend" class="drive-legend hidden" title="Driving time from you right now, with live traffic">
+      <span>Drive time</span>
+      <div class="bar"></div>
+      <div class="ticks"><i>0</i><i>10</i><i>20</i><i>30</i><i>40</i><i>50 min</i></div>
+    </div>
+    <div id="hint">Drag to move the map · Pinch to zoom · Twist to turn · Two fingers up/down to tilt · Long-press to drop a pin</div>
   </div>
 </div>
 
