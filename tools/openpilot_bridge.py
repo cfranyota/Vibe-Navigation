@@ -60,6 +60,24 @@ def lead_dict(ld):
     }
 
 
+RADAR_TO_CAMERA = 1.52   # openpilot: the camera's lead distance is measured from ~1.5 m further back
+LOG_EVERY = 10.0         # seconds between one-line summaries in the log (for troubleshooting)
+
+
+def model_lead(mv):
+    """The camera model's nearest lead car, in radarState's terms, or None."""
+    leads = list(getattr(mv, "leadsV3", []) or [])
+    if not leads:
+        return None
+    ld = leads[0]
+    if float(ld.prob) < 0.5 or not len(ld.x):
+        return None
+    return {
+        "dRel": float(ld.x[0]) - RADAR_TO_CAMERA, "yRel": -float(ld.y[0]), "vRel": 0.0,
+        "vLead": float(ld.v[0]), "status": True, "modelProb": float(ld.prob), "source": "model",
+    }
+
+
 OPENPILOT_DIR = "/data/openpilot"
 
 
@@ -73,6 +91,7 @@ def openpilot_loop():
         import openpilot.cereal.messaging as messaging
     sm = messaging.SubMaster(["radarState", "modelV2", "carState"])
     warned = False
+    last_log = 0.0
     while True:
         sm.update(int(1000 / RATE_HZ))
         try:
@@ -84,14 +103,55 @@ def openpilot_loop():
             continue
         with lock:
             latest["msg"] = msg
+        now = time.time()
+        if now - last_log >= LOG_EVERY:
+            last_log = now
+            try:
+                log_summary(sm, msg)
+            except Exception as e:
+                print(f"summary failed: {e!r}", flush=True)
+
+
+def log_summary(sm, msg):
+    """One line every LOG_EVERY s: what openpilot reports, to see why something isn't shown."""
+    rs, mv = sm["radarState"], sm["modelV2"]
+    l1 = rs.leadOne
+    ml = list(getattr(mv, "leadsV3", []) or [])
+    m0 = f"{float(ml[0].prob):.2f}@{float(ml[0].x[0]) if len(ml[0].x) else -1:.1f}m" if ml else "none"
+    sent = (msg.get("radarState") or {}).get("leadOne", {})
+    print(
+        time.strftime("%H:%M:%S"),
+        f"v={float(sm['carState'].vEgo):.1f}",
+        f"radar: alive={sm.alive['radarState']} valid={sm.valid['radarState']} "
+        f"lead1 status={bool(l1.status)} d={float(l1.dRel):.1f} prob={float(l1.modelProb):.2f}",
+        f"| model lead {m0}",
+        f"| sent lead {'yes ' + sent.get('source', 'radar') if sent.get('status') else 'no'}",
+        f"| lane probs {[round(float(p), 2) for p in mv.laneLineProbs]}",
+        f"edge stds {[round(float(x), 2) for x in mv.roadEdgeStds]}",
+        flush=True,
+    )
+
+
+def seen(sm, name):
+    """Has this message arrived at least once (works across openpilot versions)?"""
+    rf = getattr(sm, "recv_frame", None)
+    if rf is not None:
+        return rf[name] > 0
+    return sm.updated[name] or sm.valid[name]
 
 
 def read_frame(sm):
     msg = {}
-    if sm.valid["radarState"] or sm.updated["radarState"]:
+    # Always send openpilot's latest view, even on a cycle where nothing new arrived.
+    if seen(sm, "radarState"):
         rs = sm["radarState"]
         msg["radarState"] = {"leadOne": lead_dict(rs.leadOne), "leadTwo": lead_dict(rs.leadTwo)}
-    if sm.updated["modelV2"] or sm.valid["modelV2"]:
+    # If the radar has no lead but the camera model clearly sees one, use the model's.
+    if seen(sm, "modelV2") and not msg.get("radarState", {}).get("leadOne", {}).get("status"):
+        ml = model_lead(sm["modelV2"])
+        if ml:
+            msg.setdefault("radarState", {"leadTwo": {"status": False}})["leadOne"] = ml
+    if seen(sm, "modelV2"):
         mv = sm["modelV2"]
         msg["modelV2"] = {
             "laneLines": [curve(ln) for ln in mv.laneLines],

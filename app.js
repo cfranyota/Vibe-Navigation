@@ -2355,7 +2355,8 @@ function updateOpLines(f) {
   opFrameT = f.t;
   opLines.lanes.forEach((m, i) => {
     const l = f.laneLines?.[i];
-    setOpLine(m, l?.pts, l ? clamp((l.prob - 0.2) / 0.5, 0, 1) * 0.9 : 0);
+    // like openpilot's own screen: as opaque as it is confident (a faint line is still a line)
+    setOpLine(m, l?.pts, l && l.prob >= 0.05 ? 0.25 + clamp(l.prob, 0, 1) * 0.65 : 0);
   });
   opLines.edges.forEach((m, i) => {
     const e = f.roadEdges?.[i];
@@ -2366,7 +2367,7 @@ function updateOpLines(f) {
 function updatePerception(dt) {
   const f = feed.latest();
   updateOpLines(f);
-  const leads = f ? f.leads.filter((l) => l.prob >= 0.5).slice(0, 2) : [];
+  const leads = f ? f.leads.filter((l) => l.prob >= 0.2).slice(0, 2) : [];   // openpilot already vetted them (status)
   while (vehicleLayer.scene && tracked.length < leads.length) tracked.push(makeTracked());
   tracked.forEach((t, i) => {
     const l = leads[i];
