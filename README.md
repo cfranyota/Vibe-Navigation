@@ -4,6 +4,8 @@ A Tesla-style 3D navigation prototype built on Mapbox GL JS v3 (Standard style, 
 
 **[Download the Android app (APK)](https://github.com/cfranyota/Vibe-Navigation/releases/latest/download/VibeNavigation.apk)**: always the newest build. Open it on an Android device to install; after that the app keeps itself up to date.
 
+**[Open the web app](https://cfranyota.github.io/Vibe-Navigation/)**: runs in the browser on an iPhone, Android phone or computer, with nothing to install. On an iPhone, tap Share → **Add to Home Screen** and it opens full screen like an app. The web app has everything except three things only the Android app can do: connect to a comma device (browsers block the comma's plain-http stream from a secure page), download offline maps, and keep GPS running with the screen off.
+
 ## Screenshots
 
 ![Driving with a comma device: openpilot's lane lines glow while it steers, the path takes your speed's colour, the car it follows has a cyan ring and radar cars in the next lanes show beside it](docs/screenshots/openpilot.jpg)

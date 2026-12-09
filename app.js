@@ -15,6 +15,9 @@ import { OFFLINE_SUPPORTED, OfflineMaps, STATES, statesAt, fmtBytes, offlineStyl
 // Inside the Android app (Capacitor) these native plugins replace the browser APIs
 // that Android's WebView lacks or handles poorly: speech, keep-awake, share, back button.
 const NATIVE = Capacitor.isNativePlatform();
+// The comma's bridge streams over plain http. A page served over https (the web app) isn't
+// allowed to read it, so the comma works only in the Android app or a local http copy.
+const COMMA_OK = NATIVE || location.protocol === 'http:';
 const Native = NATIVE ? {
   tts: registerPlugin('TextToSpeech'),
   keepAwake: registerPlugin('KeepAwake'),
@@ -765,7 +768,7 @@ async function boot() {
     tracked, signLimit, setWeather: (w) => setSetting('weather', w), set: (k, v) => setSetting(k, v), opLines: () => opLines, groundAt: (ll) => groundAt(ll, null),
   };
   weather = new Weather(() => { weatherT = 0; });
-  feed.setUrl(settings.perceptionUrl);
+  feed.setUrl(COMMA_OK ? settings.perceptionUrl : '');
   watchBattery();
   map.addControl(new mapboxgl.AttributionControl({ compact: true }), 'bottom-right');
   setInteractive(false);
@@ -2837,7 +2840,7 @@ function startNavigation() {
   const t = trip;
   map.flyTo({
     center: car.ll, zoom: m.zoom, pitch: m.pitch, bearing: car.heading / DEG,
-    padding: { top: H * m.pad, bottom: 0, left: 0, right: 0 },
+    padding: { top: H * m.pad, bottom: liftFor(H, H * m.pad), left: 0, right: 0 },
     duration: 2800, curve: 1.25, essential: true,
   });
   map.once('moveend', () => {
@@ -2859,9 +2862,11 @@ function routeOverview() {
   map.setPadding({ top: 0, bottom: 0, left: 0, right: 0 });
   trip.alts.forEach((a) => a.geometry.coordinates.forEach((c) => b.extend(c)));
   showAlts(trip.alts.length > 0);
-  const W = map.getContainer().clientWidth;
+  const W = map.getContainer().clientWidth, H = map.getContainer().clientHeight;
   const side = W < 700 ? 40 : 200;
-  map.fitBounds(b, { padding: { top: 110, bottom: 200, left: side, right: side * 0.6 }, pitch: 35, bearing: map.getBearing(), duration: 1400 });
+  // Room for the turn banner above and the trip card below; on a short screen (a phone turned
+  // sideways) both shrink so the route still gets about half the height.
+  map.fitBounds(b, { padding: { top: Math.min(110, H * 0.2), bottom: Math.min(200, H * 0.32), left: side, right: side * 0.6 }, pitch: 35, bearing: map.getBearing(), duration: 1400 });
 }
 
 function updateCamera(dt) {
@@ -2902,12 +2907,13 @@ function updateCamera(dt) {
   const zoom = Math.min(23.5, Math.max(cam.zoom - 0.6 * cam.speedK, lerp(cam.zoom, zSide, Math.sqrt(side))));
   const D = KC / 2 ** zoom;
   const pitchCap = side * D > 6 ? Math.asin(6 / (side * D)) / DEG : 85;
+  const padTop = H * lerp(cam.pad + 0.04 * cam.speedK, 0.12, side);
   map.jumpTo({
     center: car.ll,
     bearing: cam.follow + cam.orbit,
     pitch: Math.min(cam.pitch, pitchCap),
     zoom,
-    padding: { top: H * lerp(cam.pad + 0.04 * cam.speedK, 0.12, side), bottom: 0, left: Math.max(0, -cam.lean), right: Math.max(0, cam.lean) },
+    padding: { top: padTop, bottom: liftFor(H, padTop), left: Math.max(0, -cam.lean), right: Math.max(0, cam.lean) },
   });
 }
 
@@ -3293,13 +3299,14 @@ function syncSettingsUI() {
     g.querySelectorAll('button').forEach((b) => b.classList.toggle('on', settings[g.dataset.k] === b.dataset.v));
   });
   $('qualityNow').textContent = settings.quality === 'auto' ? `now ${qualityLevel()}` : '';
-  $('perceptionSummary').textContent = settings.perceptionUrl
+  $('perceptionSummary').textContent = !COMMA_OK ? 'In the Android app' : settings.perceptionUrl
     ? `${streamLabel(settings.perceptionUrl)} · ` + ({
       live: 'connected', connecting: 'connecting…', lost: 'no signal', off: 'off',
       unreachable: "can't reach it: same Wi-Fi? bridge running?",
     }[feed.state] || '')
     : 'Not set: traffic is simulated';
   $('setPerception').textContent = settings.perceptionUrl ? 'Change' : 'Connect';
+  $('setPerception').disabled = !COMMA_OK;
   $('homeName').textContent = settings.home?.name || 'Not set';
   $('workName').textContent = settings.work?.name || 'Not set';
   $('setHome').textContent = settings.home ? 'Change' : 'Set';
@@ -3317,7 +3324,7 @@ function setSetting(k, v) {
     if (pixelRatioFor(v) !== bootPixelRatio) toast('Resolution changes the next time the app starts', 2600);
   }
   if (k === 'weather') { particleK = -1; weatherT = 0; if (v === 'live' && weather) weather.lastFetch = 0; }
-  if (k === 'perceptionUrl') feed.setUrl(v);
+  if (k === 'perceptionUrl') feed.setUrl(COMMA_OK ? v : '');
   if (k === 'terrain') applyTerrain();
   if (k.startsWith('avoid')) rerouteTrip();
   if (k === 'trafficMap' && map.getLayer('traffic')) map.setLayoutProperty('traffic', 'visibility', v ? 'visible' : 'none');
@@ -3556,6 +3563,16 @@ function startAppUpdates() {
 // camera buttons fit between the top-right buttons and the trip card (wrapping into a second
 // column when there isn't room), and the map credit, drive-time legend and search results
 // stay clear of the card.
+// How far the chase camera lifts the car so the trip card doesn't cover it (short screens,
+// like a phone turned sideways). Set by fitHud; 0 when the card is out of the way.
+let carLift = 0;
+function liftFor(H, padTop) {
+  const c = carLift && carLift.top;
+  if (!c) return 0;
+  // The car sits midway between the top padding and the bottom: keep it ~40 px above the card.
+  return Math.max(0, H + padTop - 2 * (c - 40));
+}
+
 function fitHud() {
   placeCard();
   const vp = $('viewport').getBoundingClientRect();
@@ -3569,6 +3586,7 @@ function fitHud() {
   if (drop) $('viewport').style.setProperty('--below-card', `${H - shown.bottom}px`);
   // The buttons, map credit and legend only make room for the card when it sits at the bottom.
   const card = shown && shown.bottom > H - 60 ? shown : null;
+  carLift = card && card.left < W / 2 && card.right > W / 2 ? { top: card.top } : 0;
 
   const cam = $('camctl');
   const kids = [...cam.children].filter((c) => c.offsetParent);
