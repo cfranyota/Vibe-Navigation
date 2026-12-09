@@ -29,6 +29,7 @@ import argparse
 import json
 import math
 import os
+import socket
 import sys
 import threading
 import time
@@ -102,6 +103,9 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.split("?")[0] != "/stream":
             self.send_error(404)
             return
+        # Send each small update at once instead of waiting to batch it with the next one
+        # (phones on power-saving Wi-Fi acknowledge slowly, which made updates bunch up).
+        self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Cache-Control", "no-cache")
