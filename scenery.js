@@ -109,26 +109,96 @@ function trunk(h, r0, r1, color, bend = 0) {
 }
 
 function merge(parts) {
-  const g = mergeGeometries(parts.map((p) => (p.index ? p.toNonIndexed() : p)));
+  const g = mergeGeometries(parts.map((p) => {
+    const q = p.index ? p.toNonIndexed() : p;
+    q.deleteAttribute('uv');   // trees are coloured per vertex, not textured
+    return q;
+  }));
   g.computeBoundingSphere();
   return g;
 }
 
-function blob(r, x, y, z, seed) {
-  const g = lumpy(new THREE.IcosahedronGeometry(r, 3), 0.16, seed);
+function blob(r, x, y, z, seed, detail = 3) {
+  const g = lumpy(new THREE.IcosahedronGeometry(r, detail), 0.16, seed);
   g.translate(x, y, z);
   return g;
 }
 
-// Broad deciduous street tree (London plane / maple look).
-function deciduous(seed) {
-  const parts = [trunk(3.4, 0.24, 0.16, '#3b2a1e')];
-  const blobs = [[0, 0, 5.4, 2.3], [1.3, 0.4, 4.8, 1.6], [-1.2, -0.5, 4.9, 1.7], [0.3, -1.3, 5.0, 1.5], [-0.4, 1.2, 5.2, 1.6], [0.2, 0.1, 6.6, 1.5]];
-  blobs.forEach(([x, y, z, r], i) => parts.push(paint(blob(r * (0.9 + hash(seed, i) * 0.2), x, y, z, seed + i), '#5f8a3f', '#1f3a1c', 3, 8)));
+// A leafy tree: trunk(s) and a canopy of lumpy blobs [x, y, z, r], shaded dark underneath.
+function broadleaf({ trunks = [[0, 0, 3.4, 0.24, 0.16, 0]], bark = '#3b2a1e', blobs, top, bottom, zMin, zMax, seed, squash = 1, detail = 2 }) {
+  const parts = trunks.map(([x, y, h, r0, r1, lean]) => {
+    const t = trunk(h, r0, r1, bark, lean);
+    t.translate(x, y, 0);
+    return t;
+  });
+  blobs.forEach(([x, y, z, r], i) => {
+    const g = blob(r * (0.9 + hash(seed, i) * 0.2), 0, 0, 0, seed + i, detail);
+    g.scale(1, 1, squash);
+    g.translate(x, y, z);
+    parts.push(paint(g, top, bottom, zMin, zMax));
+  });
   return merge(parts);
 }
 
-// Narrow columnar tree (cypress / poplar).
+// Broad deciduous street tree (London plane look).
+const plane = () => broadleaf({
+  blobs: [[0, 0, 5.4, 2.3], [1.3, 0.4, 4.8, 1.6], [-1.2, -0.5, 4.9, 1.7], [0.3, -1.3, 5.0, 1.5], [-0.4, 1.2, 5.2, 1.6], [0.2, 0.1, 6.6, 1.5]],
+  top: '#5f8a3f', bottom: '#1f3a1c', zMin: 3, zMax: 8, seed: 1, detail: 3,
+});
+// Maple: rounder, brighter yellow-green.
+const maple = () => broadleaf({
+  trunks: [[0, 0, 2.8, 0.2, 0.14, 0]],
+  blobs: [[0, 0, 4.6, 2.0], [1.0, 0.6, 4.2, 1.4], [-1.0, -0.4, 4.3, 1.5], [0.2, -1.0, 4.4, 1.3], [0, 0.2, 5.8, 1.3]],
+  top: '#8fb14e', bottom: '#2f4d1f', zMin: 2.5, zMax: 7, seed: 5,
+});
+// Oak: short thick trunk, wide low spreading canopy.
+const oak = () => broadleaf({
+  trunks: [[0, 0, 2.6, 0.42, 0.3, 0], [0.4, 0.1, 3.6, 0.2, 0.12, 1.4], [-0.3, -0.2, 3.4, 0.2, 0.12, -1.3]],
+  blobs: [[0, 0, 4.6, 2.6], [2.4, 0.5, 4.0, 1.9], [-2.4, -0.4, 4.1, 2.0], [0.5, 2.1, 4.1, 1.8], [-0.6, -2.1, 4.2, 1.8], [1.4, -1.4, 4.6, 1.6], [-1.3, 1.4, 4.7, 1.6]],
+  top: '#4f7436', bottom: '#18301a', zMin: 2.5, zMax: 6.5, seed: 11, squash: 0.68,
+});
+// Jacaranda: airy umbrella of lavender blossom.
+const jacaranda = () => broadleaf({
+  trunks: [[0, 0, 3.2, 0.2, 0.12, 0.4], [0.1, 0, 3.6, 0.12, 0.08, -0.9]],
+  blobs: [[0, 0, 4.9, 1.9], [1.5, 0.3, 4.6, 1.3], [-1.5, -0.2, 4.7, 1.3], [0.2, 1.4, 4.7, 1.2], [-0.1, -1.4, 4.6, 1.2]],
+  top: '#b49be6', bottom: '#5c4a8c', zMin: 3.2, zMax: 6.5, seed: 17, squash: 0.75,
+});
+// Crape myrtle: small, multi-stem, pink.
+const crape = () => broadleaf({
+  bark: '#8a7766',
+  trunks: [[0.15, 0, 2.1, 0.09, 0.06, 0.4], [-0.15, 0.1, 2.0, 0.09, 0.06, -0.4], [0, -0.15, 2.2, 0.08, 0.05, 0.1]],
+  blobs: [[0, 0, 3.0, 1.2], [0.7, 0.2, 2.8, 0.9], [-0.7, -0.1, 2.8, 0.9], [0, 0.1, 3.7, 0.8]],
+  top: '#ef9ac0', bottom: '#8c4565', zMin: 2, zMax: 4.2, seed: 23,
+});
+// Purple-leaf plum: small round canopy, deep red-purple.
+const plum = () => broadleaf({
+  trunks: [[0, 0, 2.2, 0.14, 0.1, 0]],
+  blobs: [[0, 0, 3.4, 1.5], [0.8, 0.3, 3.1, 1.0], [-0.8, -0.3, 3.2, 1.0], [0, 0, 4.3, 1.0]],
+  top: '#8a4352', bottom: '#2e141c', zMin: 2, zMax: 5, seed: 29,
+});
+// Eucalyptus: tall pale trunk, sparse blue-green clumps high up.
+const eucalyptus = () => broadleaf({
+  bark: '#c8c1b2',
+  trunks: [[0, 0, 9.5, 0.32, 0.14, 0.8], [0.1, 0, 7.5, 0.14, 0.08, -1.6]],
+  blobs: [[0.6, 0.2, 9.8, 1.6], [1.6, -0.6, 8.4, 1.1], [-0.6, 0.8, 8.9, 1.2], [0.9, 0.9, 11.2, 1.1], [-1.2, -0.5, 7.6, 0.9], [0.2, -1.0, 10.6, 1.0]],
+  top: '#8fac94', bottom: '#3c5546', zMin: 6, zMax: 12, seed: 31,
+});
+// Olive: gnarled twin trunk, silvery grey-green round head.
+const olive = () => broadleaf({
+  bark: '#6d6a60',
+  trunks: [[0.12, 0, 1.9, 0.18, 0.12, 0.5], [-0.12, 0.05, 1.8, 0.17, 0.11, -0.5]],
+  blobs: [[0, 0, 2.9, 1.7], [1.0, 0.3, 2.6, 1.1], [-1.0, -0.3, 2.6, 1.1], [0, 0, 3.7, 1.1]],
+  top: '#9aa77d', bottom: '#43503a', zMin: 1.8, zMax: 4.5, seed: 37, squash: 0.85,
+});
+// Italian stone pine: tall bare curved trunk, flat umbrella on top.
+const stonePine = () => broadleaf({
+  bark: '#5a4636',
+  trunks: [[0, 0, 7.2, 0.3, 0.18, 1.2]],
+  blobs: [[1.2, 0, 7.9, 3.0], [3.0, 0.8, 7.6, 1.6], [-0.6, -1.2, 7.7, 1.8], [1.0, 2.0, 7.7, 1.6], [1.6, -2.0, 7.6, 1.6]],
+  top: '#4c7a42', bottom: '#1c3a20', zMin: 6.8, zMax: 8.8, seed: 41, squash: 0.36,
+});
+
+// Narrow columnar tree (Italian cypress / poplar).
 function columnar(seed) {
   const parts = [trunk(1.6, 0.18, 0.14, '#3a2b20')];
   const g = lumpy(new THREE.SphereGeometry(1.25, 18, 22), 0.12, seed);
@@ -151,24 +221,224 @@ function conifer(seed) {
   return merge(parts);
 }
 
-// Palm: curved trunk and arching fronds.
-function palm(seed) {
-  const parts = [trunk(7.5, 0.26, 0.18, '#6b5640', 0.9)];
-  for (let i = 0; i < 9; i++) {
-    const a = (i / 9) * Math.PI * 2 + hash(seed, i);
-    const len = 3.2 + hash(seed, i + 9) * 0.8;
-    const g = new THREE.PlaneGeometry(len, 0.75, 10, 2);
-    const p = g.attributes.position;
-    for (let k = 0; k < p.count; k++) {
-      const x = p.getX(k) + len / 2, w = p.getY(k) * Math.sin((x / len) * Math.PI);
-      p.setXYZ(k, x, w, -0.22 * x * x / len);
-    }
-    g.computeVertexNormals();
-    g.rotateZ(a);
-    g.translate(0.9, 0, 7.5);
-    parts.push(paint(g, '#4f7d3a', '#2a4a22', 6, 7.6));
+/* ── palms ── */
+
+// Palm trunk: rings of old leaf bases (alternating light/dark bands), optional bend.
+function palmTrunk(h, r0, r1, light, dark, bandsPerM, bend = 0) {
+  const g = new THREE.CylinderGeometry(r1, r0, h, 12, Math.round(h * bandsPerM * 2), false);
+  g.rotateX(Math.PI / 2);
+  g.translate(0, 0, h / 2);
+  const p = g.attributes.position, c = new Float32Array(p.count * 3);
+  const a = new THREE.Color(light), b = new THREE.Color(dark), t = new THREE.Color();
+  for (let i = 0; i < p.count; i++) {
+    const z = p.getZ(i);
+    // knobbly bands: the trunk bulges slightly at each ring; then the whole trunk bends
+    const band = 0.5 + 0.5 * Math.cos(z * bandsPerM * Math.PI * 2);
+    const k = 1 + band * 0.06;
+    p.setX(i, p.getX(i) * k + bend * (z / h) ** 2);
+    p.setY(i, p.getY(i) * k);
+    t.copy(a).lerp(b, band * 0.8);
+    c[i * 3] = t.r; c[i * 3 + 1] = t.g; c[i * 3 + 2] = t.b;
   }
+  g.computeVertexNormals();
+  g.setAttribute('color', new THREE.BufferAttribute(c, 3));
+  return g;
+}
+
+// Raw triangles (positions + per-vertex colours) → geometry.
+function triangles(pos, col) {
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pos), 3));
+  g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(col), 3));
+  g.computeVertexNormals();
+  return g;
+}
+
+// A feather-palm frond: an arching stalk with narrow leaflets on both sides in a shallow V,
+// longest in the middle. Starts at `base`, heads out at azimuth `az`, `lift` radians above
+// horizontal, bending down by `droop`. Colours run from `c0` at the stalk to `c1` at the tip.
+function pinnateFrond(pos, col, base, az, lift, len, droop, leaf, c0, c1, seed) {
+  const A = new THREE.Color(c0), B = new THREE.Color(c1), C = new THREE.Color();
+  const ca = Math.cos(az), sa = Math.sin(az);
+  const at = (t) => {   // stalk point in (along, up)
+    const u = Math.cos(lift) * len * t, w = Math.sin(lift) * len * t - droop * len * t * t;
+    return [base[0] + ca * u, base[1] + sa * u, base[2] + w];
+  };
+  const push = (p, c) => { pos.push(p[0], p[1], p[2]); col.push(c.r, c.g, c.b); };
+  const N = 20;
+  for (let i = 1; i <= N; i++) {
+    const t = i / N, p = at(t), q = at(Math.min(1, t + 0.02)), p0 = at(t - 1 / N);
+    let tx = q[0] - p[0], ty = q[1] - p[1], tz = q[2] - p[2];
+    const tl = Math.hypot(tx, ty, tz) || 1; tx /= tl; ty /= tl; tz /= tl;
+    C.copy(A).lerp(B, t);
+    // stalk: a thin quad from the previous point
+    const sw = 0.035;
+    push([p0[0] - sa * sw, p0[1] + ca * sw, p0[2]], C); push([p0[0] + sa * sw, p0[1] - ca * sw, p0[2]], C); push(p, C);
+    // leaflets
+    const L = leaf * Math.sin(Math.PI * Math.min(1, 0.12 + t * 0.95)) * (0.85 + hash(seed, i) * 0.3);
+    if (L < 0.05) continue;
+    for (const s of [1, -1]) {
+      // sideways from the stalk, swept toward the tip, dipping down into a V
+      let dx = -sa * s * 0.78 + tx * 0.5, dy = ca * s * 0.78 + ty * 0.5, dz = tz * 0.5 - 0.42;
+      const dl = Math.hypot(dx, dy, dz); dx /= dl; dy /= dl; dz /= dl;
+      const w = 0.07;
+      const tip = [p[0] + dx * L, p[1] + dy * L, p[2] + dz * L - 0.08 * L];
+      const shade = C.clone().multiplyScalar(0.9 + hash(seed + s, i) * 0.2);
+      push([p[0] - tx * w, p[1] - ty * w, p[2] - tz * w], shade);
+      push([p[0] + tx * w, p[1] + ty * w, p[2] + tz * w], shade);
+      push(tip, shade.clone().lerp(B, 0.4));
+    }
+  }
+}
+
+// A fan-palm leaf: a stalk, then a round fan of stiff blades split at the tips. The fan sits
+// across the stalk's direction like a hand fan held out; lower leaves droop and go yellow.
+function fanLeaf(pos, col, base, az, lift, seed, old = 0) {
+  const A = new THREE.Color('#4f7d3a').lerp(new THREE.Color('#a89a5a'), old);
+  const B = new THREE.Color('#8fb862').lerp(new THREE.Color('#c8b878'), old);
+  const C = new THREE.Color();
+  const ca = Math.cos(az), sa = Math.sin(az);
+  const stalk = 1.5;
+  const cx = base[0] + ca * Math.cos(lift) * stalk, cy = base[1] + sa * Math.cos(lift) * stalk, cz = base[2] + Math.sin(lift) * stalk;
+  const push = (p, c) => { pos.push(p[0], p[1], p[2]); col.push(c.r, c.g, c.b); };
+  push([base[0] - sa * 0.05, base[1] + ca * 0.05, base[2]], A); push([base[0] + sa * 0.05, base[1] - ca * 0.05, base[2]], A); push([cx, cy, cz], A);
+  // fan plane: "out" continues the stalk (tilted up a little), "side" is horizontal across it
+  const el = lift + 0.35;
+  const ox = ca * Math.cos(el), oy = sa * Math.cos(el), oz = Math.sin(el);
+  const R = 1.35, n = 18, spread = Math.PI * 0.8;
+  const at = (a, r) => [
+    cx + (ox * Math.cos(a) - sa * Math.sin(a)) * r,
+    cy + (oy * Math.cos(a) + ca * Math.sin(a)) * r,
+    cz + oz * Math.cos(a) * r - 0.12 * r * r,   // blades sag a little toward the tips
+  ];
+  for (let i = 0; i < n; i++) {
+    const a0 = -spread + (i / n) * 2 * spread, a1 = -spread + ((i + 1) / n) * 2 * spread, am = (a0 + a1) / 2;
+    const r = R * (0.85 + hash(seed, i) * 0.25);
+    C.copy(A).lerp(B, 0.35 + hash(seed, i + 30) * 0.4);
+    // solid fan out to 70%, then a free pointed blade tip (the split ends)
+    const p0 = at(a0, r * 0.7), p1 = at(a1, r * 0.7), tip = at(am, r * 1.15);
+    push([cx, cy, cz], A); push(p0, C); push(p1, C);
+    push(p0, C); push(p1, C); push(tip, B);
+  }
+}
+
+// Washingtonia skirt: dead fronds hanging straight down around the trunk under the crown,
+// as many long thin brown strips, slightly flared and uneven at the bottom.
+function skirt(pos, col, cx, top, len, seed) {
+  const A = new THREE.Color('#9a7c52'), B = new THREE.Color('#6a5238'), C = new THREE.Color();
+  const push = (p, c) => { pos.push(p[0], p[1], p[2]); col.push(c.r, c.g, c.b); };
+  const n = 46;
+  for (let i = 0; i < n; i++) {
+    const a = (i / n) * Math.PI * 2 + hash(seed, i) * 0.12, w = 0.2;
+    const r0 = 0.42, r1 = 0.62 + hash(seed, i + 7) * 0.18, l = len * (0.75 + hash(seed, i + 11) * 0.35);
+    const ca = Math.cos(a), sa = Math.sin(a), c2 = Math.cos(a + w), s2 = Math.sin(a + w);
+    C.copy(A).lerp(B, hash(seed, i + 3));
+    const t0 = [cx + ca * r0, sa * r0, top], t1 = [cx + c2 * r0, s2 * r0, top];
+    const b0 = [cx + ca * r1, sa * r1, top - l], b1 = [cx + c2 * r1, s2 * r1, top - l * 0.92];
+    push(t0, C); push(t1, C); push(b0, B);
+    push(t1, C); push(b1, B); push(b0, B);
+  }
+}
+
+// Mexican fan palm (Washingtonia): very tall thin trunk, small round head of fan leaves
+// over a shaggy brown skirt of dead fronds. The LA-boulevard palm.
+function fanPalm(seed) {
+  const H = 13, cx = 0.7;   // cx: where the bent trunk's top ends up
+  const parts = [palmTrunk(H, 0.3, 0.22, '#9a8a74', '#6d5e4c', 1.6, cx)];
+  const pos = [], col = [];
+  skirt(pos, col, cx, H + 0.2, 2.4, seed);
+  for (let i = 0; i < 26; i++) {
+    const k = i / 26, az = i * 2.39996 + hash(seed, i) * 0.3;
+    const lift = 1.15 - k * 1.55;                       // top leaves up, lower ones droop below level
+    fanLeaf(pos, col, [cx, 0, H + 0.6 - k * 0.5], az, lift, seed + i, k > 0.8 ? 0.7 : 0);
+  }
+  parts.push(triangles(pos, col));
   return merge(parts);
+}
+
+// Canary Island date palm: thick diamond-patterned trunk, a big round crown of long
+// arching feather fronds around a pineapple-like knob.
+function datePalm(seed) {
+  const H = 6.2;
+  const parts = [palmTrunk(H, 0.55, 0.45, '#8a7356', '#5a4835', 2.4)];
+  const knob = paint(lumpy(new THREE.IcosahedronGeometry(0.85, 2), 0.2, seed), '#7c8a4a', '#6a5638', H - 0.6, H + 0.8);
+  knob.scale(1, 1, 1.2);
+  knob.translate(0, 0, H + 0.1);
+  parts.push(knob);
+  const pos = [], col = [];
+  for (let i = 0; i < 30; i++) {
+    const k = i / 30, az = i * 2.39996 + hash(seed, i) * 0.4;
+    const lift = 1.05 - k * 1.25;                            // top fronds stand up, lower ones splay out
+    const old = k > 0.85;                                    // a few dry ones at the bottom
+    pinnateFrond(pos, col, [0, 0, H + 0.5 - k * 0.6], az, lift, 4.6 + hash(seed, i + 40) * 0.8, 0.32 + k * 0.25, 0.95,
+      old ? '#8a7a4a' : '#3f6b2c', old ? '#b39a62' : '#7da54a', seed + i);
+  }
+  parts.push(triangles(pos, col));
+  return merge(parts);
+}
+
+// Queen palm: slender smooth grey trunk, soft drooping feather fronds.
+function queenPalm(seed) {
+  const H = 8.5;
+  const parts = [palmTrunk(H, 0.24, 0.2, '#9c9890', '#7c776e', 1.2, -0.5)];
+  const pos = [], col = [];
+  for (let i = 0; i < 17; i++) {
+    const k = i / 17, az = i * 2.39996 + hash(seed, i) * 0.5;
+    pinnateFrond(pos, col, [-0.5, 0, H], az, 0.95 - k * 0.8, 4.2 + hash(seed, i + 20) * 0.6, 0.55 + k * 0.2, 0.85,
+      '#4a7a34', '#8cb45a', seed + i);
+  }
+  parts.push(triangles(pos, col));
+  return merge(parts);
+}
+
+// Every kind of tree, drawn as one instanced mesh each.
+const TREES = {
+  plane, maple, oak, jacaranda, crape, plum, eucalyptus, olive, stonePine,
+  columnar: () => columnar(3), conifer: () => conifer(4),
+  fanPalm: () => fanPalm(2), datePalm: () => datePalm(7), queenPalm: () => queenPalm(9),
+};
+const TREE_KINDS = Object.keys(TREES);
+const treeGeometry = (kind) => TREES[kind]();
+
+// Street-tree mixes by climate (relative weights). Palms are chosen separately, see PALM_SHARE.
+export const TREE_MIX = {
+  california: { plane: 12, maple: 9, oak: 12, jacaranda: 7, crape: 6, plum: 5, columnar: 9, eucalyptus: 9, olive: 8, stonePine: 6, conifer: 4 },
+  warm: { plane: 12, maple: 8, oak: 14, jacaranda: 6, crape: 9, plum: 4, columnar: 8, eucalyptus: 4, olive: 6, stonePine: 4, conifer: 5 },
+  temperate: { plane: 18, maple: 18, oak: 14, crape: 3, plum: 6, columnar: 10, conifer: 14 },
+  north: { conifer: 34, maple: 20, oak: 12, plane: 10, columnar: 10, plum: 4 },
+};
+export const PALMS = { fanPalm: 45, datePalm: 30, queenPalm: 25 };
+export const PALM_SHARE = 0.1;   // share of street trees that are palms, where palms grow
+
+/**
+ * Chooses street-tree kinds along a route: kindFor(i, d, side) for the i-th tree position at
+ * route distance d. Palms (where they grow: California or within 34° of the equator) are
+ * exactly PALM_SHARE of the trees, spread evenly. Other trees follow the climate's mix, and
+ * like real streets each ~150 m block has a main species (about 60% of its trees).
+ */
+export function treeKindPicker({ california, lat }) {
+  const palmy = california || Math.abs(lat) < 34;
+  const mix = TREE_MIX[california ? 'california' : Math.abs(lat) < 34 ? 'warm' : Math.abs(lat) > 44 ? 'north' : 'temperate'];
+  let palmDue = 0.5;
+  return (i, d, sd) => {
+    if (palmy) {
+      palmDue += PALM_SHARE;
+      if (palmDue >= 1) { palmDue -= 1; return pick(PALMS, hash(i, sd + 51)); }
+    }
+    const block = Math.floor(d / 150);
+    return hash(i, sd + 13) < 0.6 ? pick(mix, hash(block, 41)) : pick(mix, hash(i, sd + 47));
+  };
+}
+
+/** A tree kind's model (for tests and previews). */
+export { treeGeometry, TREE_KINDS };
+
+function pick(weights, r) {
+  let total = 0;
+  for (const k in weights) total += weights[k];
+  let x = r * total;
+  for (const k in weights) { x -= weights[k]; if (x < 0) return k; }
+  return Object.keys(weights)[0];
 }
 
 // Shrub: a few overlapping leafy lumps.
@@ -213,14 +483,6 @@ function inside(rings, x, y) {
   return ins;
 }
 
-const TREE_KINDS = ['deciduous', 'deciduous2', 'columnar', 'conifer', 'palm'];
-function treeGeometry(kind) {
-  if (kind === 'deciduous') return deciduous(1);
-  if (kind === 'deciduous2') return deciduous(5);
-  if (kind === 'columnar') return columnar(3);
-  if (kind === 'conifer') return conifer(4);
-  return palm(2);
-}
 
 // US-style mast-arm signal: pole on the far right corner, arm over the lanes, two heads
 // facing approaching traffic. Returns { object, lenses: { r, a, g } } with per-signal materials.
@@ -320,7 +582,7 @@ function signTexture(kind) {
 export class Scenery {
   constructor() {
     this.object = new THREE.Group();
-    this.trees = [];       // { ll, kind, s, rot }
+    this.trees = [];       // { ll, kind, s (width scale), sz (height scale), rot }
     this.signals = [];     // { d, ll, h, side, off, stopFwd, stopBack }
     this.anchor = null;
     this.lastRebuild = { ll: null, t: 0 };
@@ -444,19 +706,7 @@ export class Scenery {
     const nearJunction = (d) => ints.some((it) => it.branches >= 3 && Math.abs(it.d - d) < 17);
     const lat0 = route.ref[1];
     const california = inCalifornia(route.ref);
-    let palmDue = 0.35;                                    // California: exactly 70% palms
-    const kindFor = (r) => {
-      if (california) {
-        palmDue += 0.7;
-        if (palmDue >= 1) { palmDue -= 1; return 'palm'; }
-        return r < 0.34 ? 'columnar' : r < 0.67 ? 'deciduous' : 'deciduous2';
-      }
-      if (Math.abs(lat0) < 34 && r < 0.35) return 'palm';
-      if (Math.abs(lat0) > 44 && r < 0.4) return 'conifer';
-      if (r < 0.12) return 'conifer';
-      if (r < 0.3) return 'columnar';
-      return r < 0.65 ? 'deciduous' : 'deciduous2';
-    };
+    const kindFor = treeKindPicker({ california, lat: lat0 });
     for (let i = 0, d = 8; d < route.length - 8; i++, d += 11 + hash(i, 3) * 5) {
       const it = at(d);
       if (/motorway|trunk|link/.test(it.cls) || nearJunction(d)) continue;
@@ -467,9 +717,14 @@ export class Scenery {
         const off = s * (side ? side(d, s).tree + (hash(i, s + 9) - 0.5) * 0.3 : kerb + 0.6 + hash(i, s + 9) * 1.4);
         const sd = s;
         const x = p[0] + Math.cos(h) * off, y = p[1] - Math.sin(h) * off;
+        // Size: 0.75–1.3× the model, about 1 in 8 a young tree at ~60%; each a bit
+        // taller/squatter and wider/narrower than the last.
+        const young = hash(i, sd + 29) < 0.12 ? 0.6 : 1;
+        const sc = (0.75 + hash(i, sd + 17) * 0.55) * young;
         this.trees.push({
-          ll: toLL(x, y, route.ref), kind: kindFor(hash(i, sd + 13)),
-          s: 0.8 + hash(i, sd + 17) * 0.45, rot: hash(i, sd + 21) * Math.PI * 2,
+          ll: toLL(x, y, route.ref), kind: kindFor(i, d, sd),
+          s: sc * (0.88 + hash(i, sd + 33) * 0.24), sz: sc * (0.85 + hash(i, sd + 37) * 0.35),
+          rot: hash(i, sd + 21) * Math.PI * 2,
         });
       }
     }
@@ -601,7 +856,7 @@ export class Scenery {
       const n = counts[t.kind];
       if (n >= MAX_TREES_PER_KIND) continue;
       q.setFromAxisAngle(zAxis, t.rot);
-      m.compose(v.set(x, y, this.ground(t.ll, t)), q, sc.set(t.s, t.s, t.s));
+      m.compose(v.set(x, y, this.ground(t.ll, t)), q, sc.set(t.s, t.s, t.sz ?? t.s));
       mesh.setMatrixAt(n, m);
       counts[t.kind] = n + 1;
     }
