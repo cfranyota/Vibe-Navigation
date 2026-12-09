@@ -733,7 +733,7 @@ async function boot() {
   map = new mapboxgl.Map({
     container: 'map',
     style,
-    ...(mapMode === 'online' ? { config: { basemap: { lightPreset: preset, show3dFacades: true, showHdRoads: false } } } : {}),
+    ...(mapMode === 'online' ? { config: { basemap: { lightPreset: preset, show3dFacades: true, showHdRoads: false, show3dTrees: false } } } : {}),
     center: car.ll, zoom: cam.zoom, pitch: cam.pitch, bearing: 0,
     projection: 'mercator', maxPitch: 85, maxZoom: 24,
     pixelRatio: bootPixelRatio,
@@ -793,7 +793,7 @@ function onStyleLoad() {
     map.setConfigProperty('basemap', 'showTransitLabels', false);
     map.setConfigProperty('basemap', 'show3dFacades', true);
     map.setConfigProperty('basemap', 'showHdRoads', false);   // our own road (roads.js) replaces it
-    map.setConfigProperty('basemap', 'show3dTrees', true);
+    map.setConfigProperty('basemap', 'show3dTrees', false);   // no trees for now, ours or Mapbox's
   }
   // Standard has slots for app layers; the offline style doesn't, so those go under its labels.
   const labels = online ? undefined : map.getStyle().layers.find((l) => l.type === 'symbol')?.id;

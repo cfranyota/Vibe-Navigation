@@ -408,6 +408,8 @@ export const TREE_MIX = {
   north: { conifer: 34, maple: 20, oak: 12, plane: 10, columnar: 10, plum: 4 },
 };
 export const PALMS = { fanPalm: 45, datePalm: 30, queenPalm: 25 };
+// Street trees are switched off for now; the models and mixes stay for a later redesign.
+export const SHOW_TREES = false;
 export const PALM_SHARE = 0.1;   // share of street trees that are palms, where palms grow
 
 /**
@@ -707,7 +709,7 @@ export class Scenery {
     const lat0 = route.ref[1];
     const california = inCalifornia(route.ref);
     const kindFor = treeKindPicker({ california, lat: lat0 });
-    for (let i = 0, d = 8; d < route.length - 8; i++, d += 11 + hash(i, 3) * 5) {
+    for (let i = 0, d = 8; SHOW_TREES && d < route.length - 8; i++, d += 11 + hash(i, 3) * 5) {
       const it = at(d);
       if (/motorway|trunk|link/.test(it.cls) || nearJunction(d)) continue;
       const kerb = half(it);
