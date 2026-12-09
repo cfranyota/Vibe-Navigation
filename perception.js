@@ -3,12 +3,15 @@
 // on the device (tools/openpilot_bridge.py) streams what openpilot sees as JSON
 // Server-Sent Events, and this module turns it into one neutral frame:
 //
-//   { t, vEgo, leads: [{ id, dRel, side, vRel, vLead, prob }], laneLines: [{ y, prob }] }
+//   { t, vEgo, leads: [{ id, dRel, side, vRel, vLead, prob }],
+//     laneLines: [{ y, prob, pts }], roadEdges: [{ y, std, pts }] }
 //
 //   dRel   metres from our front bumper to the lead's rear bumper
 //   side   metres to the right of our car's centre line (openpilot's yRel is left-positive)
 //   vRel   lead speed minus ours (m/s); vLead its absolute speed
-//   laneLines  where openpilot sees the lane lines, metres right of us, with confidence
+//   laneLines  where openpilot sees the lane lines: y metres right of us here, prob its
+//              confidence, pts the curve ahead as [[ahead, right], …] in metres from the camera
+//   roadEdges  the same for the edges of the road, with std (uncertainty, metres)
 //
 // When the feed is off, silent for STALE_MS or reports nothing, the app falls back to
 // simulated traffic only. Nothing here touches the map or three.js.
@@ -73,14 +76,50 @@ export function parseFrame(msg, now = Date.now()) {
       prob: num(l.modelProb) ?? 1,
     });
   }
-  // Lane lines: modelV2 gives 4 lines (far left, left, right, far right) as y samples ahead
-  // (right-positive in openpilot's calibrated frame). Take each line's nearest sample.
-  const laneLines = [];
+  // Lane lines: modelV2 gives 4 lines (far left, left, right, far right) and 2 road edges as
+  // curves ahead (right-positive in openpilot's calibrated frame).
+  const laneLines = [], roadEdges = [];
   (mv?.laneLines || []).forEach((ln, i) => {
-    const y = num(ln?.y?.[0]);
-    if (y != null) laneLines.push({ y, prob: num(mv.laneLineProbs?.[i]) ?? 0 });
+    const c = curvePts(ln);
+    if (c) laneLines.push({ y: c.y, prob: num(mv.laneLineProbs?.[i]) ?? 0, pts: c.pts });
   });
-  return { t: now, vEgo, leads, laneLines };
+  (mv?.roadEdges || []).forEach((ln, i) => {
+    const c = curvePts(ln);
+    if (c) roadEdges.push({ y: c.y, std: num(mv.roadEdgeStds?.[i]) ?? 1, pts: c.pts });
+  });
+  return { t: now, vEgo, leads, laneLines, roadEdges };
+}
+
+// {x: [...], y: [...]} → { y (nearest), pts: [[ahead, right], …] } with only usable points.
+// Older bridges sent y alone: that gives a single point and no curve.
+function curvePts(ln) {
+  const ys = Array.isArray(ln?.y) ? ln.y : [], xs = Array.isArray(ln?.x) ? ln.x : [];
+  const pts = [];
+  for (let i = 0; i < ys.length && i < xs.length; i++) {
+    const x = num(xs[i]), y = num(ys[i]);
+    if (x != null && y != null && (!pts.length || x > pts[pts.length - 1][0])) pts.push([x, y]);
+  }
+  const y = num(ys[0]);
+  return y == null ? null : { y, pts };
+}
+
+/**
+ * A flat ribbon along a curve in the car's own frame (X right, Y forward, metres), as
+ * triangle-strip vertices [x, y] pairs: left/right edge at each point, `width` apart.
+ * `pts` are [ahead, right] pairs. Returns a Float32Array of 2 * pts.length * 2 numbers.
+ */
+export function ribbonStrip(pts, width) {
+  const n = pts.length, out = new Float32Array(n * 4), hw = width / 2;
+  for (let i = 0; i < n; i++) {
+    const a = pts[Math.max(0, i - 1)], b = pts[Math.min(n - 1, i + 1)];
+    let fx = b[1] - a[1], fy = b[0] - a[0];               // direction along the curve in (X, Y)
+    const L = Math.hypot(fx, fy) || 1; fx /= L; fy /= L;
+    const nx = fy, ny = -fx;                               // its right-hand normal
+    const X = pts[i][1], Y = pts[i][0];
+    out[i * 4] = X - nx * hw; out[i * 4 + 1] = Y - ny * hw;
+    out[i * 4 + 2] = X + nx * hw; out[i * 4 + 3] = Y + ny * hw;
+  }
+  return out;
 }
 
 /**

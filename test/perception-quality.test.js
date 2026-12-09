@@ -1,7 +1,7 @@
 // openpilot telemetry parsing (perception.js) and automatic graphics quality (quality.js).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseFrame, PerceptionFeed, STALE_MS, LOST_MS, streamUrl, streamLabel } from '../perception.js';
+import { parseFrame, PerceptionFeed, STALE_MS, LOST_MS, streamUrl, streamLabel, ribbonStrip } from '../perception.js';
 import { AutoQuality, QUALITY } from '../quality.js';
 import { classify } from '../weather.js';
 
@@ -50,6 +50,30 @@ test('the feed goes stale and hands back to simulated traffic', () => {
   // Only a long silence counts as lost.
   assert.equal(feed.latest(12_000 + LOST_MS + 1), null);
   assert.deepEqual(statuses, ['lost']);
+});
+
+test('lane lines and road edges come through as curves ahead', () => {
+  const f = parseFrame({ modelV2: {
+    laneLines: [{ x: [0, 10, 20, 15, 40], y: [-1.8, -1.7, -1.5, 9, -1.0] }, { y: [1.8] }],
+    laneLineProbs: [0.9, 0.4],
+    roadEdges: [{ x: [0, 50], y: [-5, -4] }], roadEdgeStds: [0.3],
+  } });
+  assert.deepEqual(f.laneLines[0].pts, [[0, -1.8], [10, -1.7], [20, -1.5], [40, -1.0]]);   // out-of-order point dropped
+  assert.equal(f.laneLines[0].prob, 0.9);
+  assert.equal(f.laneLines[1].y, 1.8);            // an older bridge's single value still works
+  assert.deepEqual(f.laneLines[1].pts, []);
+  assert.deepEqual(f.roadEdges[0], { y: -5, std: 0.3, pts: [[0, -5], [50, -4]] });
+});
+
+test('a lane-line ribbon is the right width, either side of the curve', () => {
+  const s = ribbonStrip([[0, 2], [10, 2], [20, 2]], 0.2);   // straight ahead, 2 m to the right
+  for (let i = 0; i < 3; i++) {
+    const [lx, ly, rx, ry] = s.slice(i * 4, i * 4 + 4);
+    assert.ok(Math.abs(lx - 1.9) < 1e-6 && Math.abs(rx - 2.1) < 1e-6, `edges at x ${lx}, ${rx}`);
+    assert.ok(Math.abs(ly - i * 10) < 1e-6 && Math.abs(ry - i * 10) < 1e-6);
+  }
+  const c = ribbonStrip([[0, 0], [10, 1], [20, 4]], 0.3);   // a bend: width stays 0.3 across it
+  for (let i = 0; i < 3; i++) assert.ok(Math.abs(Math.hypot(c[i * 4 + 2] - c[i * 4], c[i * 4 + 3] - c[i * 4 + 1]) - 0.3) < 1e-6);
 });
 
 test('typing just the comma IP gives the bridge stream URL', () => {

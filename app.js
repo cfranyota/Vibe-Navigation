@@ -7,7 +7,7 @@ import { startUpdater, describeUpdate, UPDATES_SUPPORTED } from './updater.js';
 import { addDriveTimeLayers, DriveTime } from './drivetime.js';
 import { LANE, ONCOMING_LANE, LANE_W, TURNISH, boxBlur, projectNear, buildLanes, laneArrows, trafficControls, medianRuns } from './lanes.js';
 import { flowProfile, congestionAhead, densityFor, levelName, LEVEL_VALUE, DENSITY } from './traffic-density.js';
-import { PerceptionFeed, streamUrl, streamLabel } from './perception.js';
+import { PerceptionFeed, streamUrl, streamLabel, ribbonStrip } from './perception.js';
 import { Weather, FORCED } from './weather.js';
 import { QUALITY, AutoQuality, MAX_CARS } from './quality.js';
 import { OFFLINE_SUPPORTED, OfflineMaps, STATES, statesAt, fmtBytes, offlineStyle } from './offline.js';
@@ -93,6 +93,7 @@ const DEFAULT_SETTINGS = {
   autoUpdate: true,  // install new builds from GitHub by themselves (Android app)
   mapData: 'auto',   // auto: downloaded maps when there's no internet; or always 'online' / 'offline'
   carModel: DEFAULT_CAR, carColor: 'pearl', customName: '', customFlip: false,
+  opLines: true,     // draw openpilot's lane lines and road edges while its stream is live
   terrain: true,     // 3D hills: full-height terrain at street level (online maps)
   quality: 'auto',   // graphics: auto (watches frame rate and battery) | low | medium | high
   weather: 'live',   // live (Open-Meteo, position rounded to ~1 km) | clear | rain | snow
@@ -369,6 +370,10 @@ const vehicleLayer = {
     const o = mapboxgl.MercatorCoordinate.fromLngLat(car.ll, zE);
     const s = o.meterInMercatorCoordinateUnits();
     seat(vehicles.ego, car.ll, car.heading, o, s, zE);
+    if (opLines) {   // openpilot's lines are in the car's own frame: ride along with it (heights follow the ground)
+      opLines.group.position.set(0, 0, 0);
+      opLines.group.rotation.set(0, 0, -car.heading);
+    }
     scenery.update(car.ll, o, s, sceneClock, zE);
     for (const n of vehicles.npcs) {
       if (!n.car) continue;
@@ -754,7 +759,7 @@ async function boot() {
     setDriveMode: (m) => setDriveMode(m, { quiet: true }),
     get driveTime() { return driveTime; }, startNavigation: () => startNavigation(),
     flow, feed, get weather() { return weatherNow; }, get quality() { return qualityLevel(); }, autoQuality,
-    tracked, signLimit, setWeather: (w) => setSetting('weather', w), set: (k, v) => setSetting(k, v), groundAt: (ll) => groundAt(ll, null),
+    tracked, signLimit, setWeather: (w) => setSetting('weather', w), set: (k, v) => setSetting(k, v), opLines: () => opLines, groundAt: (ll) => groundAt(ll, null),
   };
   weather = new Weather(() => { weatherT = 0; });
   feed.setUrl(settings.perceptionUrl);
@@ -896,7 +901,7 @@ function onStyleLoad() {
 // After switching between the online and downloaded map, put the current trip back on it.
 function restoreTripLayers() {
   if (!trip) return;
-  map.getSource('route').setData({ type: 'Feature', properties: {}, geometry: trip.ribbon });
+  map.getSource('route').setData({ type: 'Feature', properties: {}, geometry: trip.ribbon.geometry });
   setRouteWidths(trip.route.ref[1]);
   setRouteColors(trip.route, trip.cong);
   map.getSource('dest').setData(destFeatures(trip.dest));
@@ -1111,7 +1116,7 @@ function startTrip(place, r, { stops = [], alts = [], keepSpeed = false, from = 
   trip.voiceIdx = trip.voice.findIndex((v) => v.d >= car.d - 5);
   if (trip.voiceIdx < 0) trip.voiceIdx = trip.voice.length;
 
-  map.getSource('route').setData({ type: 'Feature', properties: {}, geometry: trip.ribbon });
+  map.getSource('route').setData({ type: 'Feature', properties: {}, geometry: trip.ribbon.geometry });
   setRouteWidths(route.ref[1]);
   setRouteColors(route, cong);
   updateRoads(true);
@@ -1166,7 +1171,7 @@ function setRouteColors(route, cong) {
     const c = CONGESTION[cong[i]] || base;
     if (c === cur) continue;
     cur = c;
-    const p = route.cum[i] / (route.length || 1);
+    const p = trip?.ribbon ? ribbonProgress(trip.ribbon, route.cum[i]) : route.cum[i] / (route.length || 1);
     const lastStop = stops[stops.length - 1];
     if (lastStop && p <= lastStop[0] + 1e-6) lastStop[1] = c; else stops.push([p, c]);
   }
@@ -1442,17 +1447,60 @@ function placeEgo(route, d) {
 }
 
 // The route ribbon follows our lane plan (it changes lanes where the car will).
+// Also returns where along the drawn line (Mapbox's line-progress, 0…1, measured in
+// mercator units like Mapbox does) each route distance falls, so the line can be trimmed
+// exactly at the car, wherever the ribbon's length differs from the centre line's.
 function ribbonGeometry(route, lanes) {
-  const pts = [];
-  for (let d = 0; d < route.length; d += 1.5) pts.push(laneXY(route, d, lanes.ego(d)));
-  pts.push(laneXY(route, route.length, lanes.ego(route.length)));
-  return { type: 'LineString', coordinates: simplifyXY(pts, 0.05).map((p) => toLL(p[0], p[1], route.ref)) };
+  const pts = [], ds = [];
+  for (let d = 0; d < route.length; d += 1.5) { pts.push(laneXY(route, d, lanes.ego(d))); ds.push(d); }
+  pts.push(laneXY(route, route.length, lanes.ego(route.length))); ds.push(route.length);
+  const keep = simplifyMask(pts, 0.05);
+  const coordinates = [], dAt = [], prog = [];
+  let total = 0, prev = null;
+  for (let i = 0; i < pts.length; i++) {
+    if (!keep[i]) continue;
+    const ll = toLL(pts[i][0], pts[i][1], route.ref), m = mapboxgl.MercatorCoordinate.fromLngLat(ll);
+    if (prev) total += Math.hypot(m.x - prev.x, m.y - prev.y);
+    prev = m;
+    coordinates.push(ll); dAt.push(ds[i]); prog.push(total);
+  }
+  for (let i = 0; i < prog.length; i++) prog[i] /= total || 1;
+  return { geometry: { type: 'LineString', coordinates }, dAt, prog };
+}
+
+// Fraction of the drawn route line (0…1) at route distance d.
+function ribbonProgress(rb, d) {
+  const { dAt, prog } = rb;
+  if (d <= dAt[0]) return 0;
+  if (d >= dAt[dAt.length - 1]) return 1;
+  let lo = 0, hi = dAt.length - 1;
+  while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (dAt[mid] <= d) lo = mid; else hi = mid; }
+  return prog[lo] + (prog[hi] - prog[lo]) * (d - dAt[lo]) / (dAt[hi] - dAt[lo] || 1);
+}
+
+// Keep the route line starting right under the car, every frame (it used to step 10 times
+// a second in 0.05 % chunks, which is ~10 m on a long trip, and drifted from the drawn line).
+// The line starts just ahead of the car's centre, hidden under the body, so it seems to
+// come out from under the car and nothing shows behind it.
+const TRIM_AHEAD = 1.2;
+function trimRoute() {
+  if (!trip?.ribbon || !map.getLayer('route-line')) return;
+  const frac = ribbonProgress(trip.ribbon, car.d + TRIM_AHEAD);
+  const len = trip.ribbon.dAt[trip.ribbon.dAt.length - 1] || 1;
+  if (Math.abs(frac - trip.trim) * len < 0.15) return;
+  trip.trim = frac;
+  map.setPaintProperty('route-line', 'line-trim-offset', [0, frac]);
+  map.setPaintProperty('route-glow', 'line-trim-offset', [0, frac]);
 }
 
 // Douglas–Peucker: drop points that sit within `tol` metres of the line through their neighbours.
 function simplifyXY(pts, tol) {
+  const keep = simplifyMask(pts, tol);
+  return pts.filter((_, i) => keep[i]);
+}
+function simplifyMask(pts, tol) {
   const n = pts.length;
-  if (n < 3) return pts.slice();
+  if (n < 3) return new Uint8Array(n).fill(1);
   const keep = new Uint8Array(n); keep[0] = keep[n - 1] = 1;
   const stack = [[0, n - 1]];
   while (stack.length) {
@@ -1466,7 +1514,7 @@ function simplifyXY(pts, tol) {
     }
     if (best > tol) { keep[bi] = 1; stack.push([a, bi], [bi, b]); }
   }
-  return pts.filter((_, i) => keep[i]);
+  return keep;
 }
 
 function laneXY(route, d, side) {
@@ -2240,8 +2288,84 @@ function makeTracked() {
   vehicleLayer.scene.add(v.object);
   return { car: v, ahead: 0, side: 0, v: 0, visible: false, ll: car.ll.slice(), h: 0 };
 }
+/* openpilot's lane lines and road edges, drawn on the road in the car's own frame.
+   Cyan like openpilot's cars, fading with openpilot's confidence; road edges in soft red.
+   They're drawn under every car (cars paint over them) and never hide the map's road. */
+const OP_CAM_AHEAD = 1.0;   // the comma sits about a metre ahead of the car's centre
+const OP_MAX_PTS = 40;
+let opLines = null, opFrameT = 0;
+function makeOpLines() {
+  const group = new THREE.Group();
+  const make = (color, width) => {
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(OP_MAX_PTS * 2 * 3), 3));
+    geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(OP_MAX_PTS * 2 * 4), 4));
+    const idx = [];
+    for (let i = 0; i < OP_MAX_PTS - 1; i++) { const a = 2 * i; idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
+    geo.setIndex(idx);
+    const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({
+      color, vertexColors: true, transparent: true, depthTest: false, depthWrite: false,
+      side: THREE.DoubleSide, toneMapped: false,
+    }));
+    mesh.renderOrder = -1;
+    mesh.frustumCulled = false;
+    mesh.visible = false;
+    mesh.userData.width = width;
+    group.add(mesh);
+    return mesh;
+  };
+  return { group, lanes: [0, 1, 2, 3].map(() => make(0x35d0ff, 0.2)), edges: [0, 1].map(() => make(0xff6b5a, 0.16)) };
+}
+// Ground height (relative to under our car) at a point `ahead` m forward and `right` m right
+// of the comma, so lines lie on hills and slopes instead of floating off them.
+function opGround(ahead, right, zCar) {
+  if (!terrainOn) return 0;
+  const f = ahead + OP_CAM_AHEAD, h = car.heading;
+  const ll = toLL(Math.sin(h) * f + Math.cos(h) * right, Math.cos(h) * f - Math.sin(h) * right, car.ll);
+  const z = groundAt(ll, NaN);
+  return Number.isFinite(z) ? z - zCar : 0;
+}
+// Fill one line's ribbon from openpilot's [ahead, right] points; alpha 0 hides it.
+function setOpLine(mesh, pts, alpha) {
+  if (!pts || pts.length < 2 || alpha <= 0.02) { mesh.visible = false; return; }
+  const n = Math.min(pts.length, OP_MAX_PTS), strip = ribbonStrip(pts.slice(0, n), mesh.userData.width);
+  const pos = mesh.geometry.attributes.position.array, col = mesh.geometry.attributes.color.array;
+  const zCar = groundAt(car.ll, 0);
+  let z = 0;
+  for (let i = 0; i < n * 2; i++) {
+    const ahead = pts[i >> 1][0];
+    if (!(i & 1)) z = opGround(ahead, pts[i >> 1][1], zCar);
+    pos[i * 3] = strip[i * 2];
+    pos[i * 3 + 1] = strip[i * 2 + 1] + OP_CAM_AHEAD;
+    pos[i * 3 + 2] = z + 0.06;
+    col[i * 4] = col[i * 4 + 1] = col[i * 4 + 2] = 1;
+    col[i * 4 + 3] = alpha * clamp(ahead / 3, 0, 1) * clamp((100 - ahead) / 35, 0, 1);   // fade in and far away
+  }
+  mesh.geometry.attributes.position.needsUpdate = true;
+  mesh.geometry.attributes.color.needsUpdate = true;
+  mesh.geometry.setDrawRange(0, (n - 1) * 6);
+  mesh.visible = true;
+}
+function updateOpLines(f) {
+  if (!opLines && vehicleLayer.scene) { opLines = makeOpLines(); vehicleLayer.scene.add(opLines.group); }
+  if (!opLines) return;
+  if (!f || !settings.opLines) { opLines.group.visible = false; opFrameT = 0; return; }
+  opLines.group.visible = true;
+  if (f.t === opFrameT) return;   // new data comes 10 times a second
+  opFrameT = f.t;
+  opLines.lanes.forEach((m, i) => {
+    const l = f.laneLines?.[i];
+    setOpLine(m, l?.pts, l ? clamp((l.prob - 0.2) / 0.5, 0, 1) * 0.9 : 0);
+  });
+  opLines.edges.forEach((m, i) => {
+    const e = f.roadEdges?.[i];
+    setOpLine(m, e?.pts, e ? clamp(1.1 - e.std, 0.15, 0.7) : 0);
+  });
+}
+
 function updatePerception(dt) {
   const f = feed.latest();
+  updateOpLines(f);
   const leads = f ? f.leads.filter((l) => l.prob >= 0.5).slice(0, 2) : [];
   while (vehicleLayer.scene && tracked.length < leads.length) tracked.push(makeTracked());
   tracked.forEach((t, i) => {
@@ -2961,12 +3085,6 @@ function updateHUD() {
   // Alternatives only make sense near where the route started.
   if (trip.alts.length && car.d > 400) { trip.alts = []; setAlts(); }
 
-  const frac = clamp(car.d / trip.route.length, 0, 1);
-  if (Math.abs(frac - trip.trim) > 0.0005 && map.getLayer('route-line')) {
-    trip.trim = frac;
-    map.setPaintProperty('route-line', 'line-trim-offset', [0, frac]);
-    map.setPaintProperty('route-glow', 'line-trim-offset', [0, frac]);
-  }
 }
 
 function remainingSeconds() {
@@ -3694,7 +3812,8 @@ function frame(dt) {
   refreshGreen(dt);
   refreshDriveTime(dt);
   updateCamera(dt);
-  if (trip || cam.mode === 'orbit' || tracked.some((t) => t.visible)) map.triggerRepaint();
+  trimRoute();
+  if (trip || cam.mode === 'orbit' || tracked.some((t) => t.visible) || opLines?.group.visible) map.triggerRepaint();
 
   hudT += dt;
   if (hudT > 0.1) { hudT = 0; updateHUD(); }

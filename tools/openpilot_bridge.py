@@ -19,8 +19,12 @@ Only the Python standard library is used, plus openpilot's own `cereal` when not
 mode. Each event is one JSON object:
 
     {"radarState": {"leadOne": {...}, "leadTwo": {...}},
-     "modelV2": {"laneLines": [{"y": [...]}, ...], "laneLineProbs": [...]},
+     "modelV2": {"laneLines": [{"x": [...], "y": [...]}, ...], "laneLineProbs": [...],
+                 "roadEdges": [{"x": [...], "y": [...]}, ...], "roadEdgeStds": [...]},
      "carState": {"vEgo": ...}}
+
+Lane lines and road edges are curves out to LINE_RANGE metres ahead: x metres ahead of
+the camera, y metres to the right.
 
 Field meanings follow openpilot's cereal schema (dRel metres ahead, yRel metres to the
 LEFT, vRel m/s). The app's perception.js converts them.
@@ -36,6 +40,14 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 RATE_HZ = 10
+LINE_RANGE = 100.0   # metres of lane line / road edge to send
+
+
+def curve(line):
+    """One modelV2 XYZTData curve as {"x": [...], "y": [...]}, trimmed to LINE_RANGE."""
+    xs, ys = list(line.x), list(line.y)
+    n = len([x for x in xs if x <= LINE_RANGE]) or min(len(xs), 2)
+    return {"x": [round(float(x), 2) for x in xs[:n]], "y": [round(float(y), 3) for y in ys[:n]]}
 
 latest = {"msg": None}
 lock = threading.Lock()
@@ -60,21 +72,48 @@ def openpilot_loop():
     except ImportError:  # newer openpilot and sunnypilot: cereal lives under the openpilot package
         import openpilot.cereal.messaging as messaging
     sm = messaging.SubMaster(["radarState", "modelV2", "carState"])
+    warned = False
     while True:
         sm.update(int(1000 / RATE_HZ))
-        msg = {}
-        if sm.valid["radarState"] or sm.updated["radarState"]:
-            rs = sm["radarState"]
-            msg["radarState"] = {"leadOne": lead_dict(rs.leadOne), "leadTwo": lead_dict(rs.leadTwo)}
-        if sm.updated["modelV2"] or sm.valid["modelV2"]:
-            mv = sm["modelV2"]
-            msg["modelV2"] = {
-                "laneLines": [{"y": [float(v) for v in list(ln.y)[:3]]} for ln in mv.laneLines],
-                "laneLineProbs": [float(p) for p in mv.laneLineProbs],
-            }
-        msg["carState"] = {"vEgo": float(sm["carState"].vEgo)}
+        try:
+            msg = read_frame(sm)
+        except Exception as e:  # keep streaming whatever else works; note the problem once
+            if not warned:
+                print(f"skipped a frame: {e!r}", flush=True)
+                warned = True
+            continue
         with lock:
             latest["msg"] = msg
+
+
+def read_frame(sm):
+    msg = {}
+    if sm.valid["radarState"] or sm.updated["radarState"]:
+        rs = sm["radarState"]
+        msg["radarState"] = {"leadOne": lead_dict(rs.leadOne), "leadTwo": lead_dict(rs.leadTwo)}
+    if sm.updated["modelV2"] or sm.valid["modelV2"]:
+        mv = sm["modelV2"]
+        msg["modelV2"] = {
+            "laneLines": [curve(ln) for ln in mv.laneLines],
+            "laneLineProbs": [float(p) for p in mv.laneLineProbs],
+            "roadEdges": [curve(e) for e in mv.roadEdges],
+            "roadEdgeStds": [float(s) for s in mv.roadEdgeStds],
+        }
+    msg["carState"] = {"vEgo": float(sm["carState"].vEgo)}
+    return msg
+
+
+def demo_model(t):
+    """Lane lines on a gentle S-bend, 3.6 m lanes, like modelV2 would report them."""
+    xs = [192.0 * (i / 32) ** 2 for i in range(33) if 192.0 * (i / 32) ** 2 <= LINE_RANGE]
+    bend = 0.0009 * math.sin(t / 6)                          # curvature, 1/m
+    line = lambda off: {"x": [round(x, 2) for x in xs], "y": [round(off + bend * x * x / 2, 3) for x in xs]}
+    return {
+        "laneLines": [line(-5.4), line(-1.8), line(1.8), line(5.4)],
+        "laneLineProbs": [0.35, 0.95, 0.9, 0.5],
+        "roadEdges": [line(-7.4), line(7.0)],
+        "roadEdgeStds": [0.4, 0.6],
+    }
 
 
 def demo_loop():
@@ -89,8 +128,7 @@ def demo_loop():
                             "vLead": v + 3 * math.cos(t / 4), "status": True, "modelProb": 0.95},
                 "leadTwo": {"dRel": d + 30, "yRel": 0.0, "vRel": 0.0, "vLead": v, "status": t % 20 < 12, "modelProb": 0.7},
             },
-            "modelV2": {"laneLines": [{"y": [-5.4]}, {"y": [-1.8]}, {"y": [1.8]}, {"y": [5.4]}],
-                        "laneLineProbs": [0.3, 0.9, 0.9, 0.3]},
+            "modelV2": demo_model(t),
             "carState": {"vEgo": v},
         }
         with lock:
