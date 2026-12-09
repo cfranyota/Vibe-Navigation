@@ -54,7 +54,10 @@ def openpilot_loop():
     # openpilot's own message library lives in its folder, not next to this script.
     if os.path.isdir(OPENPILOT_DIR) and OPENPILOT_DIR not in sys.path:
         sys.path.insert(0, OPENPILOT_DIR)
-    import cereal.messaging as messaging  # only on the comma device
+    try:  # only on the comma device
+        import cereal.messaging as messaging
+    except ImportError:  # newer openpilot and sunnypilot: cereal lives under the openpilot package
+        import openpilot.cereal.messaging as messaging
     sm = messaging.SubMaster(["radarState", "modelV2", "carState"])
     while True:
         sm.update(int(1000 / RATE_HZ))
