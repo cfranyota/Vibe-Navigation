@@ -1,7 +1,7 @@
 // openpilot telemetry parsing (perception.js) and automatic graphics quality (quality.js).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseFrame, PerceptionFeed, STALE_MS, LOST_MS, streamUrl, streamLabel, ribbonStrip, speedHue, cutPath, GREEN_AT } from '../perception.js';
+import { parseFrame, PerceptionFeed, STALE_MS, LOST_MS, streamUrl, streamLabel, ribbonStrip, speedHue, cutPath, GREEN_AT, pathRightAt } from '../perception.js';
 import { AutoQuality, QUALITY } from '../quality.js';
 import { classify } from '../weather.js';
 
@@ -158,4 +158,33 @@ test('the path is cut to the span asked for, with smooth points in between', () 
   assert.equal(cutPath([[0, 0]], 1, 5), null);
   // asking past openpilot's last point stops at that point
   assert.deepEqual(cutPath(pts, 50, 90).at(-1), [60, 6]);
+});
+
+test('radar cars in the next lanes: right-positive, and measured from the path on curves', () => {
+  // path curving right: 2 m right of straight ahead by 30 m out
+  const position = { x: [0, 10, 30, 60], y: [0, 0.3, 2, 6] };
+  const f = parseFrame({
+    modelV2: { position },
+    radarTracks: [
+      { id: 7, dRel: 28.5, yRel: 3.6, vRel: -1 },   // left of us (left-positive)
+      { id: 9, dRel: 28.5, yRel: -5.6, vRel: 0 },   // right of us; 3.6 m right of the bending path
+      { id: 3, dRel: -2, yRel: 3 },                 // behind the bumper: dropped
+      { dRel: 'x', yRel: 1 },                       // junk: dropped
+    ],
+  });
+  assert.equal(f.sideCars.length, 2);
+  const [a, b] = f.sideCars;
+  assert.equal(a.id, 7);
+  assert.equal(a.side, -3.6);
+  assert.ok(Math.abs(a.sidePath - (-3.6 - 2)) < 1e-9);       // path is 2 m right at 30 m
+  assert.equal(b.side, 5.6);
+  assert.ok(Math.abs(b.sidePath - 3.6) < 1e-9);
+  assert.deepEqual(parseFrame({ carState: { vEgo: 3 } }).sideCars, []);
+});
+
+test('path offset reads between openpilot points and holds past the ends', () => {
+  const pts = [[0, 0], [10, 1], [30, 3]];
+  assert.equal(pathRightAt(pts, 5), 0.5);
+  assert.equal(pathRightAt(pts, 50), 3);
+  assert.equal(pathRightAt(null, 5), 0);
 });

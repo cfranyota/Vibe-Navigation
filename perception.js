@@ -5,7 +5,10 @@
 //
 //   { t, vEgo, leads: [{ id, dRel, side, vRel, vLead, prob }],
 //     laneLines: [{ y, prob, pts }], roadEdges: [{ y, std, pts }],
-//     path: [[ahead, right], …] | null, lat: bool | null, long: bool | null }
+//     path: [[ahead, right], …] | null, lat: bool | null, long: bool | null,
+//     sideCars: [{ id, dRel, side, sidePath, vRel }] }   radar cars in the lanes beside ours;
+//     side is metres right of our car's centre line, sidePath metres right of openpilot's path
+//     there (what to use when placing them along the road)
 //
 //   dRel   metres from our front bumper to the lead's rear bumper
 //   side   metres to the right of our car's centre line (openpilot's yRel is left-positive)
@@ -94,7 +97,14 @@ export function parseFrame(msg, now = Date.now()) {
   const path = mv?.position ? curvePts(mv.position)?.pts ?? null : null;
   const cc = msg.carControl;
   const flag = (v) => (typeof v === 'boolean' ? v : null);
-  return { t: now, vEgo, leads, laneLines, roadEdges, path, lat: flag(cc?.latActive), long: flag(cc?.longActive) };
+  const sideCars = [];
+  for (const c of Array.isArray(msg.radarTracks) ? msg.radarTracks : []) {
+    const dRel = num(c?.dRel), y = num(c?.yRel);
+    if (dRel == null || y == null || dRel <= 0 || dRel > 200) continue;
+    const side = -y;   // openpilot: left-positive
+    sideCars.push({ id: c.id ?? sideCars.length, dRel, side, sidePath: side - pathRightAt(path, dRel + RADAR_TO_COMMA), vRel: num(c.vRel) ?? 0 });
+  }
+  return { t: now, vEgo, leads, laneLines, roadEdges, path, lat: flag(cc?.latActive), long: flag(cc?.longActive), sideCars };
 }
 
 // {x: [...], y: [...]} → { y (nearest), pts: [[ahead, right], …] } with only usable points.
@@ -127,6 +137,20 @@ export function ribbonStrip(pts, width) {
     out[i * 4 + 2] = X + nx * hw; out[i * 4 + 3] = Y + ny * hw;
   }
   return out;
+}
+
+const RADAR_TO_COMMA = 1.5;   // the radar is in the front bumper, the comma at the windscreen
+
+/** openpilot's path ([[ahead, right], …]) at `x` metres ahead of the comma; 0 without one. */
+export function pathRightAt(pts, x) {
+  if (!pts || !pts.length) return 0;
+  for (let i = 1; i < pts.length; i++) {
+    if (pts[i][0] >= x) {
+      const [x0, y0] = pts[i - 1], [x1, y1] = pts[i];
+      return y0 + (y1 - y0) * Math.min(1, Math.max(0, (x - x0) / (x1 - x0 || 1)));
+    }
+  }
+  return x <= pts[0][0] ? pts[0][1] : pts[pts.length - 1][1];
 }
 
 /** Path colour while openpilot controls speed: red when stopped, through orange and yellow,

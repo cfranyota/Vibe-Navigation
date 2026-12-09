@@ -23,7 +23,11 @@ mode. Each event is one JSON object:
                  "roadEdges": [{"x": [...], "y": [...]}, ...], "roadEdgeStds": [...],
                  "position": {"x": [...], "y": [...]}},
      "carControl": {"latActive": ..., "longActive": ...},
+     "radarTracks": [{"id": ..., "dRel": ..., "yRel": ..., "vRel": ...}, ...],
      "carState": {"vEgo": ...}}
+
+radarTracks are other cars the radar sees in the lanes beside ours (from liveTracks), one
+entry per car, nearest first; the leads in radarState are left out.
 
 position is the path openpilot plans to drive. carControl says whether it is steering
 (latActive, lane keeping) and controlling speed (longActive) right now.
@@ -93,6 +97,71 @@ def model_lead(mv):
     }
 
 
+# Radar cars in the lanes beside ours.
+SIDE_MIN_Y = 1.8      # m from our path: closer than this is our own lane (radarState's leads cover it)
+SIDE_MAX_Y = 7.5      # two lanes each side
+SIDE_MAX_D = 120.0
+SIDE_MAX = 6
+MOVING_MS = 2.0       # a radar point counts as a car once it has moved faster than this...
+MOVING_KEEP = 30.0    # ...and keeps counting (stopped at a light) for this long after
+moved_at = {}         # radar trackId -> when it was last seen moving
+
+
+def path_right_at(path, d):
+    """openpilot's planned path (right-positive) at d metres ahead; 0 without one."""
+    xs, ys = path.get("x") or [], path.get("y") or []
+    for i in range(1, min(len(xs), len(ys))):
+        if xs[i] >= d:
+            k = (d - xs[i - 1]) / ((xs[i] - xs[i - 1]) or 1)
+            return ys[i - 1] + (ys[i] - ys[i - 1]) * min(1.0, max(0.0, k))
+    return ys[-1] if ys else 0.0
+
+
+def side_cars(points, v_ego, leads, path, now):
+    """Radar points -> cars in the next lanes. points: [(trackId, dRel, yRel left-positive, vRel)]."""
+    keep = []
+    for tid, d, y, vrel in points:
+        if abs(v_ego + vrel) > MOVING_MS:
+            moved_at[tid] = now
+        if not (0 < d < SIDE_MAX_D) or now - moved_at.get(tid, -1e9) > MOVING_KEEP:
+            continue
+        off = -y - path_right_at(path, d)            # metres right of where we'll be driving
+        if not (SIDE_MIN_Y <= abs(off) <= SIDE_MAX_Y):
+            continue
+        if any(ld.get("status") and abs(d - ld["dRel"]) < 5 and abs(y - ld["yRel"]) < 1.5 for ld in leads):
+            continue
+        keep.append([tid, d, y, vrel, 1])
+    # a car gives the radar one to three points: merge points close together into one car
+    keep.sort(key=lambda p: p[1])
+    cars = []
+    for p in keep:
+        for c in cars:
+            if abs(p[1] - c[1]) < 4 and abs(p[2] - c[2] / c[4]) < 1.6:
+                c[2] += p[2]; c[3] += p[3]; c[4] += 1
+                break
+        else:
+            cars.append(list(p))
+    for tid in [t for t, at in moved_at.items() if now - at > 2 * MOVING_KEEP]:
+        del moved_at[tid]
+    return [{"id": c[0], "dRel": round(c[1], 2), "yRel": round(c[2] / c[4], 2), "vRel": round(c[3] / c[4], 2)}
+            for c in cars[:SIDE_MAX]]
+
+
+def radar_points(lt):
+    """liveTracks as (trackId, dRel, yRel, vRel): newer openpilot sends RadarData.points,
+    older a plain list of tracks."""
+    try:
+        pts = lt.points
+    except Exception:
+        pts = lt
+    out = []
+    for p in pts:
+        if not getattr(p, "measured", True):
+            continue
+        out.append((int(p.trackId), float(p.dRel), float(p.yRel), float(p.vRel)))
+    return out
+
+
 OPENPILOT_DIR = "/data/openpilot"
 
 
@@ -104,7 +173,7 @@ def openpilot_loop():
         import cereal.messaging as messaging
     except ImportError:  # newer openpilot and sunnypilot: cereal lives under the openpilot package
         import openpilot.cereal.messaging as messaging
-    sm = messaging.SubMaster(["radarState", "modelV2", "carState", "carControl"])
+    sm = messaging.SubMaster(["radarState", "modelV2", "carState", "carControl", "liveTracks"])
     warned = False
     last_log = 0.0
     while True:
@@ -142,6 +211,8 @@ def log_summary(sm, msg):
         f"| model lead {m0}",
         f"| sent lead {'yes ' + sent.get('source', 'radar') if sent.get('status') else 'no'}",
         f"| steering {bool(sm['carControl'].latActive)} speed {bool(sm['carControl'].longActive)}",
+        f"| radar points {len(radar_points(sm['liveTracks'])) if seen(sm, 'liveTracks') else 'none'} "
+        f"side cars {len(msg.get('radarTracks', []))}",
         f"| lane probs {[round(float(p), 2) for p in mv.laneLineProbs]}",
         f"edge stds {[round(float(x), 2) for x in mv.roadEdgeStds]}",
         flush=True,
@@ -176,6 +247,11 @@ def read_frame(sm):
             "roadEdgeStds": [float(s) for s in mv.roadEdgeStds],
             "position": curve(mv.position),
         }
+    if seen(sm, "liveTracks"):
+        rs = msg.get("radarState", {})
+        leads = [rs.get("leadOne", {}), rs.get("leadTwo", {})]
+        path = msg.get("modelV2", {}).get("position", {})
+        msg["radarTracks"] = side_cars(radar_points(sm["liveTracks"]), float(sm["carState"].vEgo), leads, path, time.time())
     if seen(sm, "carControl"):
         cc = sm["carControl"]
         msg["carControl"] = {"latActive": bool(cc.latActive), "longActive": bool(cc.longActive)}
@@ -212,6 +288,10 @@ def demo_loop():
             },
             "modelV2": demo_model(t),
             "carControl": {"latActive": phase >= 8, "longActive": phase >= 16},
+            "radarTracks": [                                 # cars in the lanes beside us
+                {"id": 1, "dRel": 9 + 7 * math.sin(t / 5), "yRel": 3.6, "vRel": 0.6 * math.cos(t / 5)},
+                {"id": 2, "dRel": 26 + 4 * math.sin(t / 9), "yRel": -3.5, "vRel": 0.0},
+            ] + ([{"id": 3, "dRel": 44.0, "yRel": 3.7, "vRel": -0.5}] if t % 14 < 9 else []),
             "carState": {"vEgo": v},
         }
         with lock:

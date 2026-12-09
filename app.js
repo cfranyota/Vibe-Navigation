@@ -2276,21 +2276,28 @@ function perceivedLane(d, lanes) {
   return ahead > -6 && ahead < 160 && overlaps(lanes, egoLanes());
 }
 
-// Cars openpilot actually sees, in one consistent "sensed" look: a silver sedan with a
-// cyan ring on the road, so they read differently from the simulated traffic.
+// Cars openpilot actually sees, in one consistent "sensed" look: a silver sedan (with a cyan
+// ring for the ones it follows), so they read differently from the simulated traffic.
 const tracked = [];
-function makeTracked() {
+// The cyan ring marks the cars openpilot follows (leads); radar cars in the next lanes go without.
+function makeTracked(ringed = true) {
   const v = buildVehicle('midsize-sedan', { color: 'silver' });
-  const ring = new THREE.Mesh(new THREE.RingGeometry(2.55, 2.8, 48),
-    new THREE.MeshBasicMaterial({ color: 0x35d0ff, transparent: true, opacity: 0.85, depthWrite: false }));
-  ring.position.z = 0.04;
-  ring.scale.set(0.62, 1.12, 1);
-  v.object.add(ring);
+  if (ringed) {
+    const ring = new THREE.Mesh(new THREE.RingGeometry(2.55, 2.8, 48),
+      new THREE.MeshBasicMaterial({ color: 0x35d0ff, transparent: true, opacity: 0.85, depthWrite: false }));
+    ring.position.z = 0.04;
+    ring.scale.set(0.62, 1.12, 1);
+    v.object.add(ring);
+  }
   v.object.visible = false;
   addWetFx(v);
   vehicleLayer.scene.add(v.object);
-  return { car: v, ahead: 0, side: 0, v: 0, visible: false, ll: car.ll.slice(), h: 0 };
+  const t = { car: v, ahead: 0, side: 0, v: 0, visible: false, ll: car.ll.slice(), h: 0, id: null, miss: 0 };
+  tracked.push(t);
+  return t;
 }
+const leadSlots = [], sideSlots = [];
+const SIDE_SLOTS = 6;
 /* openpilot's lane lines and road edges, drawn on the road in the car's own frame.
    Cyan like openpilot's cars, fading with openpilot's confidence; road edges in soft red.
    They're drawn under every car (cars paint over them) and never hide the map's road. */
@@ -2440,29 +2447,65 @@ function updatePerception(dt) {
   const f = feed.latest();
   updateOpLines(f, dt);
   const leads = f ? f.leads.filter((l) => l.prob >= 0.2).slice(0, 2) : [];   // openpilot already vetted them (status)
-  while (vehicleLayer.scene && tracked.length < leads.length) tracked.push(makeTracked());
-  tracked.forEach((t, i) => {
+  while (vehicleLayer.scene && leadSlots.length < leads.length) leadSlots.push(makeTracked(true));
+  leadSlots.forEach((t, i) => {
     const l = leads[i];
     if (!l) { t.visible = false; return; }
-    const ahead = l.dRel + ((vehicles.ego?.length ?? 5) + (t.car.length ?? 4.7)) / 2;   // centre to centre
-    if (!t.visible) { t.ahead = ahead; t.side = l.side; }
-    t.ahead = lerp(t.ahead, ahead, ease(8, dt));
-    t.side = lerp(t.side, l.side, ease(4, dt));
-    const v = l.vLead ?? car.v + l.vRel;
-    t.brake = l.vRel < -1 || v < 0.3;
-    t.v = v;
-    t.visible = true;
-    if (trip) {
-      const d = car.d + t.ahead;
-      const p = placeOnRoute(trip.route, d, egoSide(d) + t.side);
-      t.ll = p.ll; t.h = p.h;
-    } else {
-      const h = car.heading;
-      t.ll = toLL(Math.sin(h) * t.ahead + Math.cos(h) * t.side, Math.cos(h) * t.ahead - Math.sin(h) * t.side, car.ll);
-      t.h = h;
-    }
-    t.car.update({ dist: t.v * dt, brake: t.brake, lights: LIGHTING[preset].lights });
+    moveTracked(t, l.dRel, l.side, l.side, l.vLead ?? car.v + l.vRel, l.vRel, dt);
   });
+  updateSideCars(f, dt);
+}
+// Glide a sensed car to where openpilot says it is: dRel metres past our bumper, side metres
+// right of our centre line (sidePath: right of openpilot's path, for placing along the route).
+function moveTracked(t, dRel, side, sidePath, v, vRel, dt) {
+  const ahead = dRel + ((vehicles.ego?.length ?? 5) + (t.car.length ?? 4.7)) / 2;   // centre to centre
+  const s = trip ? sidePath : side;
+  if (!t.visible) { t.ahead = ahead; t.side = s; }
+  t.ahead = lerp(t.ahead, ahead, ease(8, dt));
+  t.side = lerp(t.side, s, ease(4, dt));
+  t.brake = vRel < -1 || v < 0.3;
+  t.v = v;
+  t.visible = true;
+  if (trip) {
+    const d = car.d + t.ahead;
+    const p = placeOnRoute(trip.route, d, egoSide(d) + t.side);
+    t.ll = p.ll; t.h = p.h;
+  } else {
+    const h = car.heading;
+    t.ll = toLL(Math.sin(h) * t.ahead + Math.cos(h) * t.side, Math.cos(h) * t.ahead - Math.sin(h) * t.side, car.ll);
+    t.h = h;
+  }
+  t.car.update({ dist: t.v * dt, brake: t.brake, lights: LIGHTING[preset].lights });
+}
+// Radar cars in the lanes beside ours. Each keeps its own car from frame to frame (same radar
+// id, else the nearest), so they glide instead of swapping, and a car that drops out for a
+// moment stays put briefly instead of blinking.
+function updateSideCars(f, dt) {
+  const cars = f?.sideCars ?? [];
+  const egoV = f?.vEgo ?? car.v, len = vehicles.ego?.length ?? 5;
+  const used = new Set();
+  for (const c of cars) {
+    let slot = sideSlots.find((t) => t.visible && !used.has(t) && t.id === c.id);
+    if (!slot) {
+      let best = 6;
+      for (const t of sideSlots) {
+        if (!t.visible || used.has(t)) continue;
+        const dd = Math.hypot(t.ahead - (c.dRel + len), t.side - (trip ? c.sidePath : c.side));
+        if (dd < best) { best = dd; slot = t; }
+      }
+    }
+    if (!slot) slot = sideSlots.find((t) => !t.visible && !used.has(t));
+    if (!slot && vehicleLayer.scene && sideSlots.length < SIDE_SLOTS) sideSlots.push(slot = makeTracked(false));
+    if (!slot) continue;
+    used.add(slot);
+    slot.id = c.id;
+    slot.miss = 0;
+    moveTracked(slot, c.dRel, c.side, c.sidePath, egoV + c.vRel, c.vRel, dt);
+  }
+  for (const t of sideSlots) {
+    if (used.has(t) || !t.visible) continue;
+    if ((t.miss += dt) > 0.6) t.visible = false;
+  }
 }
 function perceptionStatus(state) {
   if (state === 'live') toast('openpilot connected: showing what it sees');
