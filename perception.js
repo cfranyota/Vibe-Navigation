@@ -13,7 +13,9 @@
 // When the feed is off, silent for STALE_MS or reports nothing, the app falls back to
 // simulated traffic only. Nothing here touches the map or three.js.
 
-export const STALE_MS = 1500;
+export const STALE_MS = 1500;        // older than this: simulated traffic takes over, quietly
+export const LOST_MS = 5000;         // nothing for this long: tell the user the signal is lost
+export const UNREACHABLE_MS = 6000;  // never got through for this long: say we can't reach it
 export const BRIDGE_PORT = 8089;
 
 /**
@@ -108,6 +110,12 @@ export class PerceptionFeed {
     this.setState('connecting');
     const es = new EventSource(this.url);
     this.es = es;
+    // A first attempt often fails and EventSource retries by itself a few seconds later,
+    // so only say we can't reach the comma if nothing has arrived after UNREACHABLE_MS.
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => {
+      if (this.es === es && this.state === 'connecting') this.setState('unreachable');
+    }, UNREACHABLE_MS);
     es.onmessage = (e) => {
       let msg;
       try { msg = JSON.parse(e.data); } catch { return; }
@@ -116,11 +124,12 @@ export class PerceptionFeed {
       this.frame = f;
       if (this.state !== 'live') this.setState('live');
     };
-    // EventSource retries by itself; until it gets through, say it can't reach the comma.
-    es.onerror = () => { this.setState(this.state === 'live' || this.state === 'lost' ? 'lost' : 'unreachable'); };
+    // EventSource retries by itself. A drop while live shows up as missing data in latest().
+    es.onerror = () => {};
   }
 
   close() {
+    clearTimeout(this.timer);
     this.es?.close();
     this.es = null;
     this.frame = null;
@@ -132,13 +141,14 @@ export class PerceptionFeed {
     this.onStatus(s);
   }
 
-  /** The latest frame if it's fresh, else null (then simulated traffic takes over). */
+  /**
+   * The latest frame if it's fresh, else null (then simulated traffic takes over).
+   * A short gap (the phone busy for a moment) only hands back to simulated traffic;
+   * the user is told the signal is lost only after LOST_MS without data.
+   */
   latest(now = Date.now()) {
     const f = this.frame;
-    if (!f || now - f.t > STALE_MS) {
-      if (f && this.state === 'live') this.setState('lost');
-      return null;
-    }
-    return f;
+    if (f && this.state === 'live' && now - f.t > LOST_MS) this.setState('lost');
+    return !f || now - f.t > STALE_MS ? null : f;
   }
 }

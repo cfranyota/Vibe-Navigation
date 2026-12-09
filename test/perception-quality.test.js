@@ -1,7 +1,7 @@
 // openpilot telemetry parsing (perception.js) and automatic graphics quality (quality.js).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseFrame, PerceptionFeed, STALE_MS, streamUrl, streamLabel } from '../perception.js';
+import { parseFrame, PerceptionFeed, STALE_MS, LOST_MS, streamUrl, streamLabel } from '../perception.js';
 import { AutoQuality, QUALITY } from '../quality.js';
 import { classify } from '../weather.js';
 
@@ -41,7 +41,14 @@ test('the feed goes stale and hands back to simulated traffic', () => {
   feed.frame = parseFrame({ leads: [{ dRel: 20 }] }, 10_000);
   feed.state = 'live';
   assert.ok(feed.latest(10_000 + STALE_MS - 1));
+  // A short gap hands back to simulated traffic without telling the user anything...
   assert.equal(feed.latest(10_000 + STALE_MS + 1), null);
+  assert.deepEqual(statuses, []);
+  // ...and a fresh frame picks up again.
+  feed.frame = parseFrame({ leads: [{ dRel: 20 }] }, 12_000);
+  assert.ok(feed.latest(12_100));
+  // Only a long silence counts as lost.
+  assert.equal(feed.latest(12_000 + LOST_MS + 1), null);
   assert.deepEqual(statuses, ['lost']);
 });
 
