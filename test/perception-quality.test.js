@@ -1,7 +1,7 @@
 // openpilot telemetry parsing (perception.js) and automatic graphics quality (quality.js).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseFrame, PerceptionFeed, STALE_MS } from '../perception.js';
+import { parseFrame, PerceptionFeed, STALE_MS, streamUrl, streamLabel } from '../perception.js';
 import { AutoQuality, QUALITY } from '../quality.js';
 import { classify } from '../weather.js';
 
@@ -43,6 +43,18 @@ test('the feed goes stale and hands back to simulated traffic', () => {
   assert.ok(feed.latest(10_000 + STALE_MS - 1));
   assert.equal(feed.latest(10_000 + STALE_MS + 1), null);
   assert.deepEqual(statuses, ['lost']);
+});
+
+test('typing just the comma IP gives the bridge stream URL', () => {
+  assert.equal(streamUrl('192.168.43.1'), 'http://192.168.43.1:8089/stream');
+  assert.equal(streamUrl('  10.0.0.5 '), 'http://10.0.0.5:8089/stream');
+  assert.equal(streamUrl('10.0.0.5:9000'), 'http://10.0.0.5:9000/stream');
+  assert.equal(streamUrl('http://192.168.43.1:8089/stream'), 'http://192.168.43.1:8089/stream');   // old saved setting
+  assert.equal(streamUrl('http://host:80/x'), 'http://host/x');
+  assert.equal(streamUrl(''), '');
+  assert.equal(streamUrl('not a host!'), '');
+  assert.equal(streamLabel('http://192.168.43.1:8089/stream'), '192.168.43.1');
+  assert.equal(streamLabel('http://10.0.0.5:9000/stream'), 'http://10.0.0.5:9000/stream');
 });
 
 test('auto quality: ignores the warm-up and short spikes, steps down on sustained slow frames', () => {

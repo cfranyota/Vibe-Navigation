@@ -90,10 +90,20 @@ Tunables are in `DENSITY` at the top of `traffic-density.js` (spacing in free fl
 
 The traffic simulation is kept separate from real perception (`perception.js`). If you drive with a comma device, the app can show what openpilot actually sees:
 
-1. Copy `tools/openpilot_bridge.py` to the comma device and run it there over SSH: `python3 openpilot_bridge.py`. It reads openpilot's `radarState`, `modelV2` and `carState` and streams them at 10 Hz on port 8089. It needs only Python's standard library and openpilot's own `cereal`.
-2. In the app: Settings → **comma / openpilot** → **Connect**, and enter the stream URL, e.g. `http://192.168.43.1:8089/stream` (the comma's own hotspot address; use the device's IP on whatever network the tablet and the comma share).
+1. Put the comma and the phone or tablet running the app on the same Wi-Fi with internet. A phone hotspot works for both.
+2. On the comma, turn on SSH (Settings → Network → Advanced → Enable SSH) and add your GitHub username under SSH Keys. Then SSH in from a computer, or from the phone with Termux.
+3. Paste this on the comma. It downloads the bridge to `/data`, starts it, and makes it start by itself whenever the comma boots, then prints the comma's IP address:
 
-While the stream is live, up to two lead cars openpilot tracks are drawn as silver sedans with a cyan ring, at the distance and lateral offset it reports, and no simulated car is placed in your lane ahead. Simulated cars still fill the other lanes and oncoming traffic. The status column shows "openpilot · 60 ft". If the stream goes quiet for 1.5 seconds, the app falls back to simulated traffic only. Lane lines and your speed from openpilot are read too but not drawn yet (the road comes from the map). To try it without a comma: `python3 tools/openpilot_bridge.py --demo` on any computer, then connect to `http://<that computer's IP>:8089/stream`.
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/cfranyota/Vibe-Navigation/main/tools/install_bridge.sh | bash
+   ```
+
+   Auto-start adds one line to `/data/continue.sh` (the script that launches openpilot). It runs in the background 20 seconds after boot, so even if the bridge fails, openpilot starts as before. The original is backed up to `/data/continue.sh.vibe-backup`. Reinstalling openpilot removes the line; paste the command again. To uninstall, add `-s -- --remove` after `bash`.
+4. In the app: Settings → **comma / openpilot** → **Connect**, and type the comma's IP address (also on the comma under Settings → Network → Advanced). Just the address, like `192.168.43.1`; the app adds the port and path.
+
+The bridge reads openpilot's `radarState`, `modelV2` and `carState` and streams them at 10 Hz on port 8089, using only Python's standard library and openpilot's own `cereal`. It only reads; it never changes how openpilot drives. Its log is `/data/vibe_bridge.log`.
+
+While the stream is live, up to two lead cars openpilot tracks are drawn as silver sedans with a cyan ring, at the distance and lateral offset it reports, and no simulated car is placed in your lane ahead. Simulated cars still fill the other lanes and oncoming traffic. The status column shows "openpilot · 60 ft". If the stream goes quiet for 1.5 seconds, the app falls back to simulated traffic only. Lane lines and your speed from openpilot are read too but not drawn yet (the road comes from the map). To try it without a comma: `python3 tools/openpilot_bridge.py --demo` on any computer, then connect to that computer's IP address.
 
 The bridge speaks plain HTTP on the local network, so the Android app allows cleartext and mixed content for it.
 

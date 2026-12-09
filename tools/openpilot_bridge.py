@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
 """Stream what openpilot sees to Vibe Navigation, as Server-Sent Events.
 
-Run it on the comma device (comma 3X / comma four), over SSH:
+Easiest: install and auto-start it on the comma device (comma 3X / comma four) with one
+command over SSH (see tools/install_bridge.sh):
+
+    curl -fsSL https://raw.githubusercontent.com/cfranyota/Vibe-Navigation/main/tools/install_bridge.sh | bash
+
+or run it by hand:
 
     python3 openpilot_bridge.py              # serves http://<device>:8089/stream
 
-then in the app: Settings -> comma / openpilot -> enter http://<device-ip>:8089/stream
-(on the comma's own Wi-Fi hotspot the device is usually 192.168.43.1).
+then in the app: Settings -> comma / openpilot -> Connect, and type the comma's IP address.
 
 Without a comma, `python3 openpilot_bridge.py --demo` sends a made-up lead car that
 drifts closer and further away, so the app's side can be tried on any computer.
@@ -24,6 +28,8 @@ LEFT, vRel m/s). The app's perception.js converts them.
 import argparse
 import json
 import math
+import os
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -41,7 +47,13 @@ def lead_dict(ld):
     }
 
 
+OPENPILOT_DIR = "/data/openpilot"
+
+
 def openpilot_loop():
+    # openpilot's own message library lives in its folder, not next to this script.
+    if os.path.isdir(OPENPILOT_DIR) and OPENPILOT_DIR not in sys.path:
+        sys.path.insert(0, OPENPILOT_DIR)
     import cereal.messaging as messaging  # only on the comma device
     sm = messaging.SubMaster(["radarState", "modelV2", "carState"])
     while True:
@@ -114,7 +126,7 @@ def main():
     ap.add_argument("--demo", action="store_true", help="send a made-up lead car (no comma needed)")
     args = ap.parse_args()
     threading.Thread(target=demo_loop if args.demo else openpilot_loop, daemon=True).start()
-    print(f"Streaming on http://{args.host}:{args.port}/stream" + (" (demo)" if args.demo else ""))
+    print(f"Streaming on http://{args.host}:{args.port}/stream" + (" (demo)" if args.demo else ""), flush=True)
     ThreadingHTTPServer((args.host, args.port), Handler).serve_forever()
 
 

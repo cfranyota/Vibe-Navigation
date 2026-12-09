@@ -7,7 +7,7 @@ import { startUpdater, describeUpdate, UPDATES_SUPPORTED } from './updater.js';
 import { addDriveTimeLayers, DriveTime } from './drivetime.js';
 import { LANE, ONCOMING_LANE, LANE_W, TURNISH, boxBlur, projectNear, buildLanes, laneArrows, trafficControls, medianRuns } from './lanes.js';
 import { flowProfile, congestionAhead, densityFor, levelName, LEVEL_VALUE, DENSITY } from './traffic-density.js';
-import { PerceptionFeed } from './perception.js';
+import { PerceptionFeed, streamUrl, streamLabel } from './perception.js';
 import { Weather, FORCED } from './weather.js';
 import { QUALITY, AutoQuality, MAX_CARS } from './quality.js';
 import { OFFLINE_SUPPORTED, OfflineMaps, STATES, statesAt, fmtBytes, offlineStyle } from './offline.js';
@@ -2270,6 +2270,7 @@ function updatePerception(dt) {
 function perceptionStatus(state) {
   if (state === 'live') toast('openpilot connected: showing what it sees');
   else if (state === 'lost') toast('openpilot signal lost: simulated traffic only', 3000);
+  else if (state === 'unreachable') toast(`Can't reach the comma at ${streamLabel(feed.url)}. Same Wi-Fi? Bridge running?`, 4000);
   syncSettingsUI?.();
 }
 
@@ -3059,7 +3060,10 @@ function syncSettingsUI() {
   });
   $('qualityNow').textContent = settings.quality === 'auto' ? `now ${qualityLevel()}` : '';
   $('perceptionSummary').textContent = settings.perceptionUrl
-    ? { live: 'connected', connecting: 'connecting…', lost: 'no signal', off: 'off' }[feed.state] || ''
+    ? `${streamLabel(settings.perceptionUrl)} · ` + ({
+      live: 'connected', connecting: 'connecting…', lost: 'no signal', off: 'off',
+      unreachable: "can't reach it: same Wi-Fi? bridge running?",
+    }[feed.state] || '')
     : 'Not set: traffic is simulated';
   $('setPerception').textContent = settings.perceptionUrl ? 'Change' : 'Connect';
   $('homeName').textContent = settings.home?.name || 'Not set';
@@ -3439,8 +3443,13 @@ function bindUI() {
   $('setWork').onclick = () => pickPlace('work');
   $('clearRecents').onclick = () => { localStorage.removeItem(RECENT_KEY); renderChips(); toast('Recent destinations cleared'); };
   $('setPerception').onclick = () => {
-    const url = prompt('openpilot bridge stream URL (run tools/openpilot_bridge.py on the comma device).\nLeave empty to turn it off.', settings.perceptionUrl || 'http://192.168.43.1:8089/stream');
-    if (url != null) setSetting('perceptionUrl', url.trim());
+    const typed = prompt("comma's IP address (on the comma: Settings → Network → Advanced → IP Address).\nLeave empty to turn it off.",
+      settings.perceptionUrl ? streamLabel(settings.perceptionUrl) : '');
+    if (typed == null) return;
+    const url = streamUrl(typed);
+    if (typed.trim() && !url) { toast("That doesn't look like an address", 2500); return; }
+    setSetting('perceptionUrl', url);
+    if (url) toast(`Connecting to ${streamLabel(url)}…`, 2000);
   };
   $('setToken').onclick = () => { localStorage.removeItem(TOKEN_KEY); localStorage.removeItem(OFFLINE_ONLY_KEY); location.reload(); };
   $('btnVoice').onclick = () => { setSetting('voice', !settings.voice); toast(settings.voice ? 'Voice guidance on' : 'Voice guidance muted', 1400); };

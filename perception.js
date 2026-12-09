@@ -14,6 +14,31 @@
 // simulated traffic only. Nothing here touches the map or three.js.
 
 export const STALE_MS = 1500;
+export const BRIDGE_PORT = 8089;
+
+/**
+ * What the user typed → the bridge's stream URL. Takes just the comma's IP address
+ * ("192.168.43.1"), an address with a port ("192.168.43.1:9000"), or a full URL.
+ * Returns '' for empty input (feed off).
+ */
+export function streamUrl(input) {
+  let s = String(input ?? '').trim();
+  if (!s) return '';
+  if (!/^https?:\/\//i.test(s)) s = 'http://' + s;
+  let u;
+  try { u = new URL(s); } catch { return ''; }
+  if (!u.port && u.protocol === 'http:' && !/:\d+(\/|$)/.test(s.replace(/^https?:\/\//i, ''))) u.port = String(BRIDGE_PORT);
+  if (u.pathname === '/' || u.pathname === '') u.pathname = '/stream';
+  return u.toString();
+}
+
+/** The address to show for a stream URL: just the host when it's the bridge's usual one. */
+export function streamLabel(url) {
+  try {
+    const u = new URL(url);
+    return u.port === String(BRIDGE_PORT) && u.pathname === '/stream' ? u.hostname : url;
+  } catch { return url || ''; }
+}
 
 const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 
@@ -66,11 +91,11 @@ export class PerceptionFeed {
     this.frame = null;
     this.es = null;
     this.onStatus = onStatus;
-    this.state = 'off';      // 'off' | 'connecting' | 'live' | 'lost'
+    this.state = 'off';      // 'off' | 'connecting' | 'unreachable' | 'live' | 'lost'
   }
 
   setUrl(url) {
-    url = (url || '').trim();
+    url = streamUrl(url);
     if (url === this.url) return;
     this.url = url;
     this.close();
@@ -91,7 +116,8 @@ export class PerceptionFeed {
       this.frame = f;
       if (this.state !== 'live') this.setState('live');
     };
-    es.onerror = () => { if (this.state === 'live') this.setState('lost'); };   // EventSource retries by itself
+    // EventSource retries by itself; until it gets through, say it can't reach the comma.
+    es.onerror = () => { this.setState(this.state === 'live' || this.state === 'lost' ? 'lost' : 'unreachable'); };
   }
 
   close() {
