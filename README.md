@@ -4,6 +4,23 @@ A Tesla-style 3D navigation prototype built on Mapbox GL JS v3 (Standard style, 
 
 **[Download the Android app (APK)](https://github.com/cfranyota/Vibe-Navigation/releases/latest/download/VibeNavigation.apk)**: always the newest build. Open it on an Android device to install; after that the app keeps itself up to date.
 
+## Screenshots
+
+![Driving with a comma device: openpilot's lane lines glow while it steers, the path takes your speed's colour, the car it follows has a cyan ring and radar cars in the next lanes show beside it](docs/screenshots/openpilot.jpg)
+
+*With a comma device: openpilot's lane lines glow while it's steering, the path shows your speed (red when stopped, green at 35 mph), the car it's following gets a cyan ring, and radar cars in the next lanes show beside it.*
+
+| | |
+|:---:|:---:|
+| ![Where are you going?](docs/screenshots/home.jpg) | ![Route preview with an alternate route](docs/screenshots/route-preview.jpg) |
+| **Where are you going?** Search, or tap a recent place | **Route preview** with drive times and alternates |
+| ![Driving at night with lane guidance](docs/screenshots/driving-night.jpg) | ![Climbing Telegraph Hill at dusk](docs/screenshots/hills-dusk.jpg) |
+| **Street view at night** with lane guidance, signals and traffic | **3D hills** at dusk, Telegraph Hill |
+| ![Driving in daylight](docs/screenshots/driving-day.jpg) | ![Settings](docs/screenshots/settings.jpg) |
+| **Day lighting** and the next turn | **Settings**: lighting, weather, routes, map |
+| ![Choosing your car](docs/screenshots/car-picker.jpg) | |
+| **Pick your car** and its colour | |
+
 ## Run
 
 ```bash
