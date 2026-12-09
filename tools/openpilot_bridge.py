@@ -53,10 +53,20 @@ latest = {"msg": None}
 lock = threading.Lock()
 
 
+def lead_present(ld):
+    """Is this lead real? Newer openpilot (and sunnypilot) call it `present`, older ones `status`."""
+    for name in ("present", "status"):
+        try:
+            return bool(getattr(ld, name))
+        except (AttributeError, Exception):
+            continue
+    return False
+
+
 def lead_dict(ld):
     return {
         "dRel": float(ld.dRel), "yRel": float(ld.yRel), "vRel": float(ld.vRel),
-        "vLead": float(ld.vLead), "status": bool(ld.status), "modelProb": float(ld.modelProb),
+        "vLead": float(ld.vLead), "status": lead_present(ld), "modelProb": float(ld.modelProb),
     }
 
 
@@ -123,7 +133,7 @@ def log_summary(sm, msg):
         time.strftime("%H:%M:%S"),
         f"v={float(sm['carState'].vEgo):.1f}",
         f"radar: alive={sm.alive['radarState']} valid={sm.valid['radarState']} "
-        f"lead1 status={bool(l1.status)} d={float(l1.dRel):.1f} prob={float(l1.modelProb):.2f}",
+        f"lead1 present={lead_present(l1)} d={float(l1.dRel):.1f} prob={float(l1.modelProb):.2f}",
         f"| model lead {m0}",
         f"| sent lead {'yes ' + sent.get('source', 'radar') if sent.get('status') else 'no'}",
         f"| lane probs {[round(float(p), 2) for p in mv.laneLineProbs]}",
