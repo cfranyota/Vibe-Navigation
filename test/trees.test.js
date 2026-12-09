@@ -46,7 +46,7 @@ test('every tree model builds, stands on the ground, and stays light enough to i
     g.computeBoundingBox();
     const b = g.boundingBox, tris = g.attributes.position.count / 3;
     assert.ok(b.min.z > -0.5 && b.min.z < 0.5, `${k} base at ${b.min.z}`);
-    assert.ok(b.max.z > 3 && b.max.z < 16, `${k} height ${b.max.z}`);
+    assert.ok(b.max.z > 3 && b.max.z < 18, `${k} height ${b.max.z}`);   // fan palms grow tall
     assert.ok(tris < 9000, `${k} has ${tris} triangles`);
     assert.ok(g.attributes.color, `${k} has colours`);
   }
