@@ -26,7 +26,7 @@ mode. Each event is one JSON object:
      "radarTracks": [{"id": ..., "dRel": ..., "yRel": ..., "vRel": ...}, ...],
      "carState": {"vEgo": ...}}
 
-radarTracks are other cars the radar sees in the lanes beside ours (from liveTracks), one
+radarTracks are other cars the radar sees in the lanes beside ours (from openpilot's radarTracks, called liveTracks before), one
 entry per car, nearest first; the leads in radarState are left out.
 
 position is the path openpilot plans to drive. carControl says whether it is steering
@@ -105,6 +105,7 @@ SIDE_MAX = 6
 MOVING_MS = 2.0       # a radar point counts as a car once it has moved faster than this...
 MOVING_KEEP = 30.0    # ...and keeps counting (stopped at a light) for this long after
 moved_at = {}         # radar trackId -> when it was last seen moving
+RADAR_SVC = None      # the service with the radar's raw tracks on this device (set at start)
 
 
 def path_right_at(path, d):
@@ -173,7 +174,19 @@ def openpilot_loop():
         import cereal.messaging as messaging
     except ImportError:  # newer openpilot and sunnypilot: cereal lives under the openpilot package
         import openpilot.cereal.messaging as messaging
-    sm = messaging.SubMaster(["radarState", "modelV2", "carState", "carControl", "liveTracks"])
+    # The radar's raw tracks were renamed from liveTracks to radarTracks in newer openpilot;
+    # use whichever this device has, and carry on without them if it has neither.
+    global RADAR_SVC
+    base = ["radarState", "modelV2", "carState", "carControl"]
+    sm = None
+    for name in ("radarTracks", "liveTracks", None):
+        try:
+            sm = messaging.SubMaster(base + ([name] if name else []))
+        except KeyError:
+            continue
+        RADAR_SVC = name
+        break
+    print(f"radar tracks from: {RADAR_SVC or 'none on this device'}", flush=True)
     warned = False
     last_log = 0.0
     while True:
@@ -211,7 +224,7 @@ def log_summary(sm, msg):
         f"| model lead {m0}",
         f"| sent lead {'yes ' + sent.get('source', 'radar') if sent.get('status') else 'no'}",
         f"| steering {bool(sm['carControl'].latActive)} speed {bool(sm['carControl'].longActive)}",
-        f"| radar points {len(radar_points(sm['liveTracks'])) if seen(sm, 'liveTracks') else 'none'} "
+        f"| radar points {len(radar_points(sm[RADAR_SVC])) if RADAR_SVC and seen(sm, RADAR_SVC) else 'none'} "
         f"side cars {len(msg.get('radarTracks', []))}",
         f"| lane probs {[round(float(p), 2) for p in mv.laneLineProbs]}",
         f"edge stds {[round(float(x), 2) for x in mv.roadEdgeStds]}",
@@ -247,11 +260,11 @@ def read_frame(sm):
             "roadEdgeStds": [float(s) for s in mv.roadEdgeStds],
             "position": curve(mv.position),
         }
-    if seen(sm, "liveTracks"):
+    if RADAR_SVC and seen(sm, RADAR_SVC):
         rs = msg.get("radarState", {})
         leads = [rs.get("leadOne", {}), rs.get("leadTwo", {})]
         path = msg.get("modelV2", {}).get("position", {})
-        msg["radarTracks"] = side_cars(radar_points(sm["liveTracks"]), float(sm["carState"].vEgo), leads, path, time.time())
+        msg["radarTracks"] = side_cars(radar_points(sm[RADAR_SVC]), float(sm["carState"].vEgo), leads, path, time.time())
     if seen(sm, "carControl"):
         cc = sm["carControl"]
         msg["carControl"] = {"latActive": bool(cc.latActive), "longActive": bool(cc.longActive)}
