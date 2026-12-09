@@ -85,7 +85,7 @@ if (!process.argv.includes('--vendor-only')) {
   rmSync(www, { recursive: true, force: true });
   mkdirSync(www);
   for (const f of ['index.html', 'app.js', 'scenery.js', 'roads.js', 'lanes.js', 'traffic-density.js', 'perception.js', 'weather.js', 'quality.js',
-    'updater.js', 'drivetime.js', 'vehicles.js', 'offline.js', 'styles.css', 'icon.svg', 'manifest.webmanifest']) {
+    'updater.js', 'gps.js', 'drivetime.js', 'vehicles.js', 'offline.js', 'styles.css', 'icon.svg', 'manifest.webmanifest']) {
     if (existsSync(join(root, f))) cpSync(join(root, f), join(www, f));
   }
   cpSync(vendorDir, join(www, 'vendor'), { recursive: true });

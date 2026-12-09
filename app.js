@@ -3,6 +3,7 @@ import { Capacitor, registerPlugin } from '@capacitor/core';
 import { buildVehicle, prepareVehicle, loadCustomModel, studioEnvironment, CARS, CAR_COLORS, CAR_BY_ID, DEFAULT_CAR, CarPreview } from './vehicles.js';
 import { Scenery, signalPhase, forceGreen, holdSignal } from './scenery.js';
 import { addRoadLayers, addCityRoadLayers, roadFeatures, roadEmpty, roadside, roadWidth, SIGN_STOP } from './roads.js';
+import { gpsStep, drawEvery, GPS_PULL } from './gps.js';
 import { startUpdater, describeUpdate, UPDATES_SUPPORTED } from './updater.js';
 import { addDriveTimeLayers, DriveTime } from './drivetime.js';
 import { LANE, ONCOMING_LANE, LANE_W, TURNISH, boxBlur, projectNear, buildLanes, laneArrows, trafficControls, medianRuns } from './lanes.js';
@@ -376,9 +377,14 @@ const vehicleLayer = {
     const o = mapboxgl.MercatorCoordinate.fromLngLat(car.ll, zE);
     const s = o.meterInMercatorCoordinateUnits();
     seat(vehicles.ego, car.ll, car.heading, o, s, zE);
-    if (opLines) {   // openpilot's lines are in the car's own frame: ride along with it (heights follow the ground)
-      opLines.group.position.set(0, 0, 0);
-      opLines.group.rotation.set(0, 0, -car.heading);
+    if (opLines) {
+      // openpilot's lines are in the car's own frame as it was when they came in (10 times a
+      // second). Pin them to that spot so they stay put on the road while the car drives on,
+      // instead of riding along and jumping back with each update.
+      if (!opPose || Math.hypot(...toXY(opPose.ll, car.ll)) > 30) opPose = { ll: car.ll.slice(), h: car.heading, z: zE };
+      const [x, y] = toXY(opPose.ll, car.ll);
+      opLines.group.position.set(x, y, (opPose.z ?? zE) - zE);   // heights were measured from the ground there
+      opLines.group.rotation.set(0, 0, -opPose.h);
     }
     scenery.update(car.ll, o, s, sceneClock, zE);
     for (const n of vehicles.npcs) {
@@ -749,7 +755,7 @@ async function boot() {
   window.ndMap = map;
   window.ndDebug = {
     vehicles, car, get trip() { return trip; }, setSimMul: (m) => { simMul = m; }, cornerLimit,
-    get driveMode() { return driveMode; }, fakeFix: (ll, speed = 0) => { gpsFix = { ll, speed, heading: null }; },
+    get driveMode() { return driveMode; }, gpsTest: () => { driveMode = 'gps'; }, routeLL: (d) => toLL(...trip.route.pointAt(d), trip.route.ref), fakeFix: (ll, speed = 0, heading = null) => { gpsFix = { ll, speed, heading, at: performance.now() }; },
     setMapMode: (mode) => setMapMode(mode, { force: true }), get mapMode() { return mapMode; },
     get scenery() { return scenery; }, get map() { return map; }, get clock() { return sceneClock; }, cam,
     fetchRoute, nav: (lngLat, name = 'Test') => navigateTo({ name, lngLat }),
@@ -2306,6 +2312,7 @@ const SIDE_SLOTS = 6;
    They're drawn under every car (cars paint over them) and never hide the map's road. */
 const OP_CAM_AHEAD = 1.0;   // the comma sits about a metre ahead of the car's centre
 const OP_MAX_PTS = 40;
+let opPose = null;   // where the car was when openpilot's latest lines came in
 let opLines = null, opFrameT = 0, opGlow = 0, opPathK = 0, opLongK = 0, opHue = 0;
 // A soft across-the-ribbon fade (alpha map, read from the green channel): `core` is the
 // share of the width that stays fully opaque.
@@ -2428,6 +2435,7 @@ function updateOpLines(f, dt) {
 
   if (f.t === opFrameT) return;   // new data comes 10 times a second
   opFrameT = f.t;
+  opPose = { ll: car.ll.slice(), h: car.heading, z: groundAt(car.ll, 0) };
   opLines.lanes.forEach((m, i) => {
     const l = f.laneLines?.[i];
     // like openpilot's own screen: as opaque as it is confident (a faint line is still a line)
@@ -2461,7 +2469,10 @@ function updatePerception(dt) {
 // Glide a sensed car to where openpilot says it is: dRel metres past our bumper, side metres
 // right of our centre line (sidePath: right of openpilot's path, for placing along the route).
 function moveTracked(t, dRel, side, sidePath, v, vRel, dt) {
-  const ahead = dRel + ((vehicles.ego?.length ?? 5) + (t.car.length ?? 4.7)) / 2;   // centre to centre
+  // New positions come 10 times a second: in between, let the car keep closing or pulling away
+  // at the speed openpilot reported, so it glides instead of stepping.
+  const age = clamp((Date.now() - (feed.latest()?.t ?? Date.now())) / 1000, 0, 0.4);
+  const ahead = dRel + (vRel || 0) * age + ((vehicles.ego?.length ?? 5) + (t.car.length ?? 4.7)) / 2;   // centre to centre
   const s = trip ? sidePath : side;
   if (!t.visible) { t.ahead = ahead; t.side = s; }
   t.ahead = lerp(t.ahead, ahead, ease(8, dt));
@@ -2703,27 +2714,41 @@ function lightsFollowDriver(dt) {
   if (want) holdSignal(sig, want, sceneClock);
 }
 
+// Real GPS gives a position about once a second: the car keeps moving at its speed in between
+// and each fix only nudges it (see gps.js). Speed comes from openpilot's wheel speed when the
+// comma is connected (smooth and exact), else the GPS speed, else the distance between fixes.
+let gpsRoute = null;
+function gpsSpeed() {
+  const f = feed.latest();
+  if (f?.vEgo != null) return Math.max(0, f.vEgo);
+  if (gpsFix.speed != null && !Number.isNaN(gpsFix.speed)) return Math.max(0, gpsFix.speed);
+  return gpsFix.derivedSpeed ?? 0;
+}
 function stepGps(dt) {
   if (!gpsFix) return 0;
+  const now = performance.now();
+  const age = Math.min(2, (now - gpsFix.at) / 1000);   // past 2 s without a fix, stop extrapolating
   const k = ease(4, dt);
   gpsPos = gpsPos ? [lerp(gpsPos[0], gpsFix.ll[0], k), lerp(gpsPos[1], gpsFix.ll[1], k)] : gpsFix.ll.slice();
   const prev = car.ll.slice();
-  car.v = Math.max(0, gpsFix.speed || 0);
+  const v = gpsSpeed();
+  car.v = lerp(car.v, v, ease(6, dt));
   car.braking = car.v < 0.3;
-  const gpsHeading = gpsFix.heading != null && !Number.isNaN(gpsFix.heading) && car.v > 1 ? gpsFix.heading * DEG : null;
+  const gpsHeading = gpsFix.heading != null && !Number.isNaN(gpsFix.heading) && v > 1 ? gpsFix.heading * DEG : null;
   if (trip) {
-    const pr = trip.route.project(toXY(gpsPos, trip.route.ref));
-    car.d = pr.d;
+    const pr = gpsFix.route === trip.route ? gpsFix.pr : (gpsFix.route = trip.route, gpsFix.pr = trip.route.project(toXY(gpsFix.ll, trip.route.ref)));
+    const target = pr.d + v * age;
+    if (gpsRoute !== trip.route) { gpsRoute = trip.route; car.d = target; }   // new route (or reroute): start from the fix
+    else car.d += gpsStep(target - car.d - car.v * dt, car.v, dt);
+    car.d = clamp(car.d, 0, trip.route.length);
     if (pr.dist < 30) {
       // Close to the route: snap into the driving lane like a sat-nav does.
-      const p = placeEgo(trip.route, pr.d);
+      const p = placeEgo(trip.route, car.d);
       car.ll = p.ll;
       car.heading = lerpAngle(car.heading, p.h, k);
     } else {
-      car.ll = gpsPos.slice();
-      if (gpsHeading != null) car.heading = lerpAngle(car.heading, gpsHeading, k);
+      deadReckon(gpsHeading, age, v, k, dt);
     }
-    const now = performance.now();
     if (pr.dist > 45 && now - lastReroute > 15000) {
       lastReroute = now;
       toast('Rerouting…');
@@ -2733,12 +2758,25 @@ function stepGps(dt) {
     if (trip.stops.length && car.d > trip.legEnds[trip.legIdx] - 20) reachStop();
     if (trip.route.length - car.d < 15) arrive();
   } else {
-    car.ll = gpsPos.slice();
-    if (gpsHeading != null) car.heading = lerpAngle(car.heading, gpsHeading, k);
+    gpsRoute = null;
+    deadReckon(gpsHeading, age, v, k, dt);
   }
   const moved = Math.hypot(...toXY(car.ll, prev));
   if (car.v > 0.5) car.odo += moved;
   return moved;
+}
+// Off the route (or with no route): carry on along the heading, pulled toward the fix moved on
+// by the time since it came.
+function deadReckon(gpsHeading, age, v, k, dt) {
+  if (gpsHeading != null) car.heading = lerpAngle(car.heading, gpsHeading, k);
+  const h = gpsHeading ?? car.heading;
+  const fx = toXY(gpsFix.ll, car.ll);                       // the fix, metres east/north of the car
+  const tx = fx[0] + Math.sin(h) * v * age, ty = fx[1] + Math.cos(h) * v * age;
+  // along the heading: drive on and pull like on a route; across it: ease over
+  const ex = Math.sin(car.heading), ey = Math.cos(car.heading);
+  const along = tx * ex + ty * ey, across = tx * ey - ty * ex;
+  const step = gpsStep(along - car.v * dt, car.v, dt), side = Math.abs(across) > 25 ? across : across * ease(GPS_PULL * 2, dt);
+  car.ll = toLL(ex * step + ey * side, ey * step - ex * side, car.ll);
 }
 
 function setDriveMode(mode, { quiet = false } = {}) {
@@ -2746,7 +2784,13 @@ function setDriveMode(mode, { quiet = false } = {}) {
     if (!navigator.geolocation) { if (!quiet) toast('Location is not available in this browser'); return; }
     if (gpsWatch == null) {
       gpsWatch = navigator.geolocation.watchPosition(
-        (p) => { gpsFix = { ll: [p.coords.longitude, p.coords.latitude], speed: p.coords.speed, heading: p.coords.heading }; },
+        (p) => {
+          const ll = [p.coords.longitude, p.coords.latitude], at = performance.now();
+          // Some phones report no speed: work it out from the last two fixes.
+          const prev = gpsFix, dts = prev ? (at - prev.at) / 1000 : 0;
+          const derivedSpeed = prev && dts > 0.3 && dts < 5 ? Math.hypot(...toXY(ll, prev.ll)) / dts : prev?.derivedSpeed;
+          gpsFix = { ll, at, speed: p.coords.speed, heading: p.coords.heading, derivedSpeed };
+        },
         (e) => {
           if (driveMode !== 'gps') return;
           toast(e.code === 1 ? 'Location permission is off. Using a simulated drive.' : `Location: ${e.message}`, 3500);
@@ -2758,7 +2802,7 @@ function setDriveMode(mode, { quiet = false } = {}) {
     }
   } else if (gpsWatch != null) {
     navigator.geolocation.clearWatch(gpsWatch);
-    gpsWatch = null; gpsFix = null; gpsPos = null;
+    gpsWatch = null; gpsFix = null; gpsPos = null; gpsRoute = null;
   }
   const wasSim = driveMode === 'sim';
   driveMode = mode;
@@ -3994,17 +4038,22 @@ function bindOffline() {
 }
 
 /* ───────────────────────── main loop ───────────────────────── */
-// The frame loop runs at the quality preset's frame-rate cap (frames in between are
+// The frame loop runs at about the quality preset's frame-rate cap (frames in between are
 // skipped, which saves battery and heat), and feeds real frame times to auto quality.
-let lastT = performance.now(), lastRun = lastT, hudT = 0, budget = 0;
+// It draws every Nth screen refresh, never an uneven mix: 45 fps on a 60 Hz screen would
+// alternate long and short frames, which looks like stutter whenever the view moves.
+let lastT = performance.now(), lastRun = lastT, hudT = 0, skipped = 0;
+const refreshes = [];
+let refreshDt = 1 / 60;
 function loop(t) {
   const raw = (t - lastT) / 1000;
   lastT = t;
   if (settings.quality === 'auto' && autoQuality.sample(raw)) applyQuality();
-  const cap = Q().fps;
-  budget += clamp(raw, 0, 0.1);
-  if (cap < 58 && budget < 1 / cap - 0.002) { requestAnimationFrame(loop); return; }
-  budget = cap < 58 ? Math.min(budget - 1 / cap, 1 / cap) : 0;
+  // The screen's refresh interval: the shortest gap between frames lately.
+  if (raw > 0.004 && raw < 0.1) { refreshes.push(raw); if (refreshes.length > 60) refreshes.shift(); refreshDt = Math.min(...refreshes); }
+  const every = drawEvery(Q().fps, refreshDt);
+  if (++skipped < every) { requestAnimationFrame(loop); return; }
+  skipped = 0;
   const dt = clamp((t - lastRun) / 1000, 0, 0.1);
   lastRun = t;
   frame(dt);
