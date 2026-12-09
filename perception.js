@@ -13,7 +13,7 @@
 // When the feed is off, silent for STALE_MS or reports nothing, the app falls back to
 // simulated traffic only. Nothing here touches the map or three.js.
 
-export const STALE_MS = 1500;        // older than this: simulated traffic takes over, quietly
+export const STALE_MS = 3000;        // older than this: simulated traffic takes over, quietly (phones on power-saving Wi-Fi go quiet for 1–3 s)
 export const LOST_MS = 5000;         // nothing for this long: tell the user the signal is lost
 export const UNREACHABLE_MS = 6000;  // never got through for this long: say we can't reach it
 export const BRIDGE_PORT = 8089;
