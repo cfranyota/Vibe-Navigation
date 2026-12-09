@@ -93,6 +93,7 @@ const DEFAULT_SETTINGS = {
   autoUpdate: true,  // install new builds from GitHub by themselves (Android app)
   mapData: 'auto',   // auto: downloaded maps when there's no internet; or always 'online' / 'offline'
   carModel: DEFAULT_CAR, carColor: 'pearl', customName: '', customFlip: false,
+  terrain: true,     // 3D hills: full-height terrain at street level (online maps)
   quality: 'auto',   // graphics: auto (watches frame rate and battery) | low | medium | high
   weather: 'live',   // live (Open-Meteo, position rounded to ~1 km) | clear | rain | snow
   perceptionUrl: '', // openpilot bridge stream, e.g. http://192.168.43.1:8089/stream (tools/openpilot_bridge.py)
@@ -361,25 +362,22 @@ const vehicleLayer = {
       this.envReady = true;
     }
 
-    // Local frame: origin at the ego car, metres, x east / y north / z up.
-    const o = mapboxgl.MercatorCoordinate.fromLngLat(car.ll, 0);
+    // Local frame: origin at the ego car on the ground (terrain height), metres,
+    // x east / y north / z up.
+    const zE = groundAt(car.ll, this.lastZ ?? 0);
+    this.lastZ = zE;
+    const o = mapboxgl.MercatorCoordinate.fromLngLat(car.ll, zE);
     const s = o.meterInMercatorCoordinateUnits();
-    vehicles.ego.object.rotation.z = -car.heading;
-    scenery.update(car.ll, o, s, sceneClock);
+    seat(vehicles.ego, car.ll, car.heading, o, s, zE);
+    scenery.update(car.ll, o, s, sceneClock, zE);
     for (const n of vehicles.npcs) {
       if (!n.car) continue;
       n.car.object.visible = n.visible && !!trip;
-      if (!n.car.object.visible) continue;
-      const m = mapboxgl.MercatorCoordinate.fromLngLat(n.ll, 0);
-      n.car.object.position.set((m.x - o.x) / s, -(m.y - o.y) / s, 0);
-      n.car.object.rotation.z = -n.h;
+      if (n.car.object.visible) seat(n.car, n.ll, n.h, o, s, zE);
     }
     for (const t of tracked) {
       t.car.object.visible = t.visible;
-      if (!t.visible) continue;
-      const m = mapboxgl.MercatorCoordinate.fromLngLat(t.ll, 0);
-      t.car.object.position.set((m.x - o.x) / s, -(m.y - o.y) / s, 0);
-      t.car.object.rotation.z = -t.h;
+      if (t.visible) seat(t.car, t.ll, t.h, o, s, zE);
     }
 
     // Split Mapbox's model-view-projection into a camera position + projection so
@@ -397,6 +395,46 @@ const vehicleLayer = {
     r.render(this.scene, this.camera);
   },
 };
+
+/* ───────────────────────── hills (3D terrain) ───────────────────────── */
+// Mapbox Standard ships terrain but fades it out above zoom 13.7, so streets are flat.
+// With "3D hills" on, the app sets full-height terrain at every zoom (online maps only:
+// downloaded maps have no elevation data), and everything the app draws in 3D is seated
+// on it: cars sit on the road and tilt with the slope, trees, signals and signs stand on
+// the ground. Flat map layers (roads, markings, the route line) drape over it by themselves.
+const STANDARD_TERRAIN = ['interpolate', ['linear'], ['zoom'], 6, 0, 7, 1, 12, 1, 13.7, 0];
+let terrainOn = false;
+function applyTerrain() {
+  terrainOn = false;
+  if (!map || mapMode !== 'online' || !map.getSource('nd-dem')) { scenery?.setElevation(null); return; }
+  map.setTerrain({ source: 'nd-dem', exaggeration: settings.terrain ? 1 : STANDARD_TERRAIN });
+  terrainOn = !!settings.terrain;
+  scenery?.setElevation(terrainOn ? (ll) => map.queryTerrainElevation(ll, { exaggerated: true }) : null);
+  map.triggerRepaint();
+}
+// Ground height (metres) at [lon, lat]; `fallback` where the elevation tiles aren't loaded yet.
+function groundAt(ll, fallback = 0) {
+  if (!terrainOn) return 0;
+  const e = map.queryTerrainElevation(ll, { exaggerated: true });
+  return e == null || Number.isNaN(e) ? fallback : e;
+}
+// Place a car at ll facing h: on the ground, nose up or down with the road's slope
+// (height measured under the front and rear axles, eased so it doesn't twitch).
+function seat(v, ll, h, o, s, zE) {
+  const obj = v.object, m = mapboxgl.MercatorCoordinate.fromLngLat(ll, 0);
+  let z = 0, pitch = 0;
+  if (terrainOn) {
+    const half = (v.length ?? 4.7) * 0.4, fx = Math.sin(h) * half, fy = Math.cos(h) * half;
+    const ef = groundAt(toLL(fx, fy, ll), NaN), eb = groundAt(toLL(-fx, -fy, ll), NaN);
+    // Capped at 20°, steeper than any real street: the elevation data follows the ground,
+    // not bridge decks, so at a tunnel portal or overpass it can drop away under the road.
+    if (Number.isFinite(ef) && Number.isFinite(eb)) { z = (ef + eb) / 2 - zE; pitch = clamp(Math.atan2(ef - eb, 2 * half), -0.35, 0.35); }
+    else z = groundAt(ll, zE) - zE;
+  }
+  obj.userData.pitch = lerp(obj.userData.pitch ?? pitch, pitch, 0.3);
+  obj.position.set((m.x - o.x) / s, -(m.y - o.y) / s, z);
+  obj.rotation.set(obj.userData.pitch, 0, -h, 'ZXY');   // yaw, then pitch about the car's own axle line
+}
 
 function applyLighting() {
   const L = LIGHTING[preset];
@@ -716,7 +754,7 @@ async function boot() {
     setDriveMode: (m) => setDriveMode(m, { quiet: true }),
     get driveTime() { return driveTime; }, startNavigation: () => startNavigation(),
     flow, feed, get weather() { return weatherNow; }, get quality() { return qualityLevel(); }, autoQuality,
-    tracked, signLimit, setWeather: (w) => setSetting('weather', w), set: (k, v) => setSetting(k, v),
+    tracked, signLimit, setWeather: (w) => setSetting('weather', w), set: (k, v) => setSetting(k, v), groundAt: (ll) => groundAt(ll, null),
   };
   weather = new Weather(() => { weatherT = 0; });
   feed.setUrl(settings.perceptionUrl);
@@ -841,6 +879,10 @@ function onStyleLoad() {
   });
 
   map.addLayer(vehicleLayer);
+  if (online && !map.getSource('nd-dem')) {
+    map.addSource('nd-dem', { type: 'raster-dem', url: 'mapbox://mapbox.mapbox-terrain-dem-v1', tileSize: 512, maxzoom: 14 });
+  }
+  applyTerrain();
   particleK = -1; weatherT = 0;   // rain/snow and wet roads belong to the style: put them back
 
   if (styleBooted) { restoreTripLayers(); return; }
@@ -3038,6 +3080,7 @@ function setSetting(k, v) {
   }
   if (k === 'weather') { particleK = -1; weatherT = 0; if (v === 'live' && weather) weather.lastFetch = 0; }
   if (k === 'perceptionUrl') feed.setUrl(v);
+  if (k === 'terrain') applyTerrain();
   if (k.startsWith('avoid')) rerouteTrip();
   if (k === 'trafficMap' && map.getLayer('traffic')) map.setLayoutProperty('traffic', 'visibility', v ? 'visible' : 'none');
   if (k === 'trafficCars') { traffic = v; spawnTraffic(); }

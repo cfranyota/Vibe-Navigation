@@ -330,6 +330,8 @@ export class Scenery {
     this.avoid = null;     // grid of route samples: no plants on the road or sidewalk
     this.signs = [];       // { ll, h, kind: 'stop' | 'yield' } road signs facing traffic heading h
     this.detail = 1;       // share of plants and trees drawn (graphics quality)
+    this.elev = null;      // ll → ground height in metres (null while unknown), when there are hills
+    this.zRef = 0;         // ground height under our car: the scene's zero
 
     const leafMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92, metalness: 0, side: THREE.DoubleSide });
     this.treeMeshes = {};
@@ -480,6 +482,26 @@ export class Scenery {
     this.lastRebuild = { ll: null, t: 0 };
   }
 
+  /** Hills: `fn(ll)` gives the ground height there (or null if not loaded yet); null for a flat map. */
+  setElevation(fn) {
+    if (fn === this.elev) return;
+    this.elev = fn;
+    for (const t of this.trees) t.z = undefined;
+    for (const g of this.signs) g.z = undefined;
+    this.greenAt = null;
+    this.lastRebuild = { ll: null, t: 0 };
+  }
+
+  // Ground height at ll, remembered on `item` once known; our own car's height until then.
+  ground(ll, item = null) {
+    if (!this.elev) return 0;
+    if (item && item.z != null) return item.z;
+    const e = this.elev(ll);
+    if (e == null || Number.isNaN(e)) return this.zRef;
+    if (item) item.z = e;
+    return e;
+  }
+
   /** Graphics quality: share (0…1) of trees, bushes and grass tufts drawn. */
   setDetail(f) {
     if (f === this.detail) return;
@@ -537,7 +559,7 @@ export class Scenery {
           if (onRoad(x, y)) continue;
           const s = 0.7 + hash(gy, gx) * 0.7;
           q.setFromAxisAngle(zAxis, hash(gx * 3, gy) * Math.PI * 2);
-          v.set(x + ox, y + oy, 0);
+          v.set(x + ox, y + oy, this.elev ? this.ground(toLL(x, y, origin)) : 0);
           if (r < 0.13) {
             const k = r < 0.065 ? 0 : 1;
             if (nb[k] >= maxB) continue;
@@ -579,7 +601,7 @@ export class Scenery {
       const n = counts[t.kind];
       if (n >= MAX_TREES_PER_KIND) continue;
       q.setFromAxisAngle(zAxis, t.rot);
-      m.compose(v.set(x, y, 0), q, sc.set(t.s, t.s, t.s));
+      m.compose(v.set(x, y, this.ground(t.ll, t)), q, sc.set(t.s, t.s, t.s));
       mesh.setMatrixAt(n, m);
       counts[t.kind] = n + 1;
     }
@@ -596,7 +618,7 @@ export class Scenery {
     const nf = { stop: 0, yield: 0 };
     signs.forEach(({ g, xy }, i) => {
       q.setFromAxisAngle(zAxis, -g.h);
-      m.compose(v.set(xy[0], xy[1], 0), q, sc1);
+      m.compose(v.set(xy[0], xy[1], this.ground(g.ll, g)), q, sc1);
       this.signPosts.setMatrixAt(i, m);
       this.signBacks.setMatrixAt(i, m);
       this.signFaces[g.kind].setMatrixAt(nf[g.kind]++, m);
@@ -620,7 +642,8 @@ export class Scenery {
         const fx = Math.sin(h), fy = Math.cos(h);          // forward
         const rx = Math.cos(h), ry = -Math.sin(h);          // right
         const k = (dir === 1 ? s.kerbR : s.kerbL) + 0.55;
-        pole.object.position.set(xy[0] + fx * 9 + rx * k, xy[1] + fy * 9 + ry * k, 0);
+        const px = xy[0] + fx * 9 + rx * k, py = xy[1] + fy * 9 + ry * k;
+        pole.object.position.set(px, py, this.ground(toLL(px, py, this.anchor)));
         // Pole frame: arm along local -x (over the road, leftwards), heads face local -y (toward drivers).
         pole.object.rotation.set(0, 0, -h);
         pole.object.visible = true;
@@ -629,8 +652,9 @@ export class Scenery {
     });
   }
 
-  /** Per frame: follow the car, refresh lights. o: MercatorCoordinate of the car; s: metres→mercator. */
-  update(carLL, o, s, time) {
+  /** Per frame: follow the car, refresh lights. o: MercatorCoordinate of the car; s: metres→mercator; zRef: ground height there. */
+  update(carLL, o, s, time, zRef = 0) {
+    this.zRef = zRef;
     const lr = this.lastRebuild;
     const moved = !lr.ll || Math.hypot(...toXY(carLL, lr.ll)) > 40;
     if ((this.trees.length || this.signals.length || this.signs.length || this.green.length) && (moved || time - lr.t > 2)) {
@@ -645,7 +669,7 @@ export class Scenery {
     if (this.greenAt) { const [px, py] = toXY(this.greenAt, this.anchor); this.plants.position.set(px, py, 0); }
     if (!this.anchor) return;
     const a = mapboxgl.MercatorCoordinate.fromLngLat(this.anchor, 0);
-    this.object.position.set((a.x - o.x) / s, -(a.y - o.y) / s, 0);
+    this.object.position.set((a.x - o.x) / s, -(a.y - o.y) / s, -zRef);   // scenery heights are absolute
     for (const { pole, sig } of this.visibleSignals || []) pole.set(signalPhase(sig, time));
   }
 }
