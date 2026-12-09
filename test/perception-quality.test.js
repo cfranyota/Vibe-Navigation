@@ -1,7 +1,7 @@
 // openpilot telemetry parsing (perception.js) and automatic graphics quality (quality.js).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseFrame, PerceptionFeed, STALE_MS, LOST_MS, streamUrl, streamLabel, ribbonStrip } from '../perception.js';
+import { parseFrame, PerceptionFeed, STALE_MS, LOST_MS, streamUrl, streamLabel, ribbonStrip, speedHue, cutPath, GREEN_AT } from '../perception.js';
 import { AutoQuality, QUALITY } from '../quality.js';
 import { classify } from '../weather.js';
 
@@ -123,4 +123,39 @@ test('weather codes → rain, snow, fog or clear', () => {
   assert.equal(classify({ weather_code: 73 }).kind, 'snow');
   assert.equal(classify({ weather_code: 45 }).kind, 'fog');
   assert.equal(classify({ weather_code: 2, precipitation: 0.4 }).wet, true, 'falling rain wets the road even under a "cloudy" code');
+});
+
+test('engagement and the planned path come through; older bridges leave them unknown', () => {
+  const line = (off) => ({ x: [0, 5, 10, 20, 40], y: [off, off, off, off + 0.5, off + 2] });
+  const f = parseFrame({ modelV2: { position: line(0.1) }, carControl: { latActive: true, longActive: false }, carState: { vEgo: 5 } });
+  assert.equal(f.lat, true);
+  assert.equal(f.long, false);
+  assert.deepEqual(f.path[0], [0, 0.1]);
+  assert.equal(f.path.length, 5);
+  const old = parseFrame({ modelV2: { laneLines: [line(-1.8)] }, carState: { vEgo: 5 } });
+  assert.equal(old.lat, null);
+  assert.equal(old.long, null);
+  assert.equal(old.path, null);
+});
+
+test('path colour: red when stopped, green from 35 mph', () => {
+  assert.equal(speedHue(0), 0);
+  assert.equal(speedHue(undefined), 0);
+  assert.ok(Math.abs(speedHue(GREEN_AT / 2) - 60) < 1e-9);   // yellow half way
+  assert.equal(speedHue(GREEN_AT), 120);
+  assert.equal(speedHue(40), 120);                            // ~90 mph stays green
+  assert.ok(Math.abs(GREEN_AT - 15.646) < 0.01);              // 35 mph in m/s
+});
+
+test('the path is cut to the span asked for, with smooth points in between', () => {
+  const pts = [[0, 0], [10, 1], [30, 3], [60, 6]];
+  const c = cutPath(pts, 2.5, 21.7);
+  assert.deepEqual(c[0], [2.5, 0.25]);
+  assert.ok(Math.abs(c[c.length - 1][0] - 21.7) < 1e-9);
+  assert.ok(Math.abs(c[c.length - 1][1] - 2.17) < 1e-9);
+  for (let i = 1; i < c.length; i++) assert.ok(c[i][0] > c[i - 1][0] && c[i][0] - c[i - 1][0] <= 2.01);
+  assert.equal(cutPath(pts, 5, 5), null);
+  assert.equal(cutPath([[0, 0]], 1, 5), null);
+  // asking past openpilot's last point stops at that point
+  assert.deepEqual(cutPath(pts, 50, 90).at(-1), [60, 6]);
 });

@@ -20,10 +20,15 @@ mode. Each event is one JSON object:
 
     {"radarState": {"leadOne": {...}, "leadTwo": {...}},
      "modelV2": {"laneLines": [{"x": [...], "y": [...]}, ...], "laneLineProbs": [...],
-                 "roadEdges": [{"x": [...], "y": [...]}, ...], "roadEdgeStds": [...]},
+                 "roadEdges": [{"x": [...], "y": [...]}, ...], "roadEdgeStds": [...],
+                 "position": {"x": [...], "y": [...]}},
+     "carControl": {"latActive": ..., "longActive": ...},
      "carState": {"vEgo": ...}}
 
-Lane lines and road edges are curves out to LINE_RANGE metres ahead: x metres ahead of
+position is the path openpilot plans to drive. carControl says whether it is steering
+(latActive, lane keeping) and controlling speed (longActive) right now.
+
+Lane lines, road edges and the path are curves out to LINE_RANGE metres ahead: x metres ahead of
 the camera, y metres to the right.
 
 Field meanings follow openpilot's cereal schema (dRel metres ahead, yRel metres to the
@@ -99,7 +104,7 @@ def openpilot_loop():
         import cereal.messaging as messaging
     except ImportError:  # newer openpilot and sunnypilot: cereal lives under the openpilot package
         import openpilot.cereal.messaging as messaging
-    sm = messaging.SubMaster(["radarState", "modelV2", "carState"])
+    sm = messaging.SubMaster(["radarState", "modelV2", "carState", "carControl"])
     warned = False
     last_log = 0.0
     while True:
@@ -136,6 +141,7 @@ def log_summary(sm, msg):
         f"lead1 present={lead_present(l1)} d={float(l1.dRel):.1f} prob={float(l1.modelProb):.2f}",
         f"| model lead {m0}",
         f"| sent lead {'yes ' + sent.get('source', 'radar') if sent.get('status') else 'no'}",
+        f"| steering {bool(sm['carControl'].latActive)} speed {bool(sm['carControl'].longActive)}",
         f"| lane probs {[round(float(p), 2) for p in mv.laneLineProbs]}",
         f"edge stds {[round(float(x), 2) for x in mv.roadEdgeStds]}",
         flush=True,
@@ -168,7 +174,11 @@ def read_frame(sm):
             "laneLineProbs": [float(p) for p in mv.laneLineProbs],
             "roadEdges": [curve(e) for e in mv.roadEdges],
             "roadEdgeStds": [float(s) for s in mv.roadEdgeStds],
+            "position": curve(mv.position),
         }
+    if seen(sm, "carControl"):
+        cc = sm["carControl"]
+        msg["carControl"] = {"latActive": bool(cc.latActive), "longActive": bool(cc.longActive)}
     msg["carState"] = {"vEgo": float(sm["carState"].vEgo)}
     return msg
 
@@ -183,6 +193,7 @@ def demo_model(t):
         "laneLineProbs": [0.35, 0.95, 0.9, 0.5],
         "roadEdges": [line(-7.4), line(7.0)],
         "roadEdgeStds": [0.4, 0.6],
+        "position": line(0.0),
     }
 
 
@@ -190,8 +201,9 @@ def demo_loop():
     t0 = time.time()
     while True:
         t = time.time() - t0
-        v = 13.0
+        v = 9.0 + 9.0 * math.sin(t / 7)                      # 0 to 40 mph, to show the path colours
         d = 22 + 12 * math.sin(t / 4)
+        phase = t % 30                                       # off, then steering, then steering + speed
         msg = {
             "radarState": {
                 "leadOne": {"dRel": d, "yRel": 0.2 * math.sin(t / 3), "vRel": 3 * math.cos(t / 4),
@@ -199,6 +211,7 @@ def demo_loop():
                 "leadTwo": {"dRel": d + 30, "yRel": 0.0, "vRel": 0.0, "vLead": v, "status": t % 20 < 12, "modelProb": 0.7},
             },
             "modelV2": demo_model(t),
+            "carControl": {"latActive": phase >= 8, "longActive": phase >= 16},
             "carState": {"vEgo": v},
         }
         with lock:

@@ -7,7 +7,7 @@ import { startUpdater, describeUpdate, UPDATES_SUPPORTED } from './updater.js';
 import { addDriveTimeLayers, DriveTime } from './drivetime.js';
 import { LANE, ONCOMING_LANE, LANE_W, TURNISH, boxBlur, projectNear, buildLanes, laneArrows, trafficControls, medianRuns } from './lanes.js';
 import { flowProfile, congestionAhead, densityFor, levelName, LEVEL_VALUE, DENSITY } from './traffic-density.js';
-import { PerceptionFeed, streamUrl, streamLabel, ribbonStrip } from './perception.js';
+import { PerceptionFeed, streamUrl, streamLabel, ribbonStrip, speedHue, cutPath } from './perception.js';
 import { Weather, FORCED } from './weather.js';
 import { QUALITY, AutoQuality, MAX_CARS } from './quality.js';
 import { OFFLINE_SUPPORTED, OfflineMaps, STATES, statesAt, fmtBytes, offlineStyle } from './offline.js';
@@ -97,6 +97,9 @@ const DEFAULT_SETTINGS = {
   terrain: true,     // 3D hills: full-height terrain at street level (online maps)
   quality: 'auto',   // graphics: auto (watches frame rate and battery) | low | medium | high
   weather: 'live',   // live (Open-Meteo, position rounded to ~1 km) | clear | rain | snow
+  cardPos: null,     // where the trip card was dragged to: { x, top | bottom } as fractions of the screen; null = bottom centre
+  cardHidden: false, // trip card hidden with its eye button
+  cardShowPos: null, // where the show button sits while it's hidden: { x, y } fractions
   perceptionUrl: '', // openpilot bridge stream, e.g. http://192.168.43.1:8089/stream (tools/openpilot_bridge.py)
 };
 const OFFLINE_ONLY_KEY = 'nd_offline_only';
@@ -2293,28 +2296,55 @@ function makeTracked() {
    They're drawn under every car (cars paint over them) and never hide the map's road. */
 const OP_CAM_AHEAD = 1.0;   // the comma sits about a metre ahead of the car's centre
 const OP_MAX_PTS = 40;
-let opLines = null, opFrameT = 0;
+let opLines = null, opFrameT = 0, opGlow = 0, opPathK = 0, opLongK = 0, opHue = 0;
+// A soft across-the-ribbon fade (alpha map, read from the green channel): `core` is the
+// share of the width that stays fully opaque.
+function softEdge(core) {
+  const c = document.createElement('canvas'); c.width = 64; c.height = 1;
+  const g = c.getContext('2d'), img = g.createImageData(64, 1);
+  for (let i = 0; i < 64; i++) {
+    const u = Math.abs(i / 63 * 2 - 1), k = u <= core ? 1 : Math.max(0, 1 - (u - core) / (1 - core));
+    const v = Math.round(255 * k * k * (3 - 2 * k));
+    img.data.set([v, v, v, 255], i * 4);
+  }
+  g.putImageData(img, 0, 0);
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping;
+  return t;
+}
+const OP_PLAIN = new THREE.Color(0x35d0ff), OP_BRIGHT = new THREE.Color(0xc8f6ff);
 function makeOpLines() {
   const group = new THREE.Group();
-  const make = (color, width) => {
+  const glowMap = softEdge(0), pathMap = softEdge(0.7);
+  const make = (color, width, { order = -1, additive = false, alphaMap = null } = {}) => {
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(OP_MAX_PTS * 2 * 3), 3));
     geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(OP_MAX_PTS * 2 * 4), 4));
+    const uv = new Float32Array(OP_MAX_PTS * 2 * 2);
+    for (let i = 0; i < OP_MAX_PTS; i++) { uv[i * 4] = 0; uv[i * 4 + 2] = 1; uv[i * 4 + 1] = uv[i * 4 + 3] = 0.5; }
+    geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
     const idx = [];
     for (let i = 0; i < OP_MAX_PTS - 1; i++) { const a = 2 * i; idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
     geo.setIndex(idx);
     const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({
       color, vertexColors: true, transparent: true, depthTest: false, depthWrite: false,
-      side: THREE.DoubleSide, toneMapped: false,
+      side: THREE.DoubleSide, toneMapped: false, alphaMap,
+      blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending,
     }));
-    mesh.renderOrder = -1;
+    mesh.renderOrder = order;
     mesh.frustumCulled = false;
     mesh.visible = false;
     mesh.userData.width = width;
     group.add(mesh);
     return mesh;
   };
-  return { group, lanes: [0, 1, 2, 3].map(() => make(0x35d0ff, 0.2)), edges: [0, 1].map(() => make(0xff6b5a, 0.16)) };
+  return {
+    group,
+    path: make(0xffffff, 1.6, { order: -3, alphaMap: pathMap }),               // where openpilot will drive
+    glows: [0, 1, 2, 3].map(() => make(0x35d0ff, 1.3, { order: -2, additive: true, alphaMap: glowMap })),
+    lanes: [0, 1, 2, 3].map(() => make(0x35d0ff, 0.2)),
+    edges: [0, 1].map(() => make(0xff6b5a, 0.16)),
+  };
 }
 // Ground height (relative to under our car) at a point `ahead` m forward and `right` m right
 // of the comma, so lines lie on hills and slopes instead of floating off them.
@@ -2325,8 +2355,10 @@ function opGround(ahead, right, zCar) {
   const z = groundAt(ll, NaN);
   return Number.isFinite(z) ? z - zCar : 0;
 }
+// Lines fade in just ahead of the comma and out far away.
+const lineFade = (ahead) => clamp(ahead / 3, 0, 1) * clamp((100 - ahead) / 35, 0, 1);
 // Fill one line's ribbon from openpilot's [ahead, right] points; alpha 0 hides it.
-function setOpLine(mesh, pts, alpha) {
+function setOpLine(mesh, pts, alpha, fade = lineFade) {
   if (!pts || pts.length < 2 || alpha <= 0.02) { mesh.visible = false; return; }
   const n = Math.min(pts.length, OP_MAX_PTS), strip = ribbonStrip(pts.slice(0, n), mesh.userData.width);
   const pos = mesh.geometry.attributes.position.array, col = mesh.geometry.attributes.color.array;
@@ -2339,34 +2371,74 @@ function setOpLine(mesh, pts, alpha) {
     pos[i * 3 + 1] = strip[i * 2 + 1] + OP_CAM_AHEAD;
     pos[i * 3 + 2] = z + 0.06;
     col[i * 4] = col[i * 4 + 1] = col[i * 4 + 2] = 1;
-    col[i * 4 + 3] = alpha * clamp(ahead / 3, 0, 1) * clamp((100 - ahead) / 35, 0, 1);   // fade in and far away
+    col[i * 4 + 3] = alpha * fade(ahead);
   }
   mesh.geometry.attributes.position.needsUpdate = true;
   mesh.geometry.attributes.color.needsUpdate = true;
   mesh.geometry.setDrawRange(0, (n - 1) * 6);
   mesh.visible = true;
 }
-function updateOpLines(f) {
+const OP_PATH_CARS = 4;   // with no car ahead, the path reaches this many car lengths past our bumper
+// Where openpilot's path should run, in metres ahead of the comma: from our front bumper to
+// the car ahead (when there is one), or OP_PATH_CARS car lengths.
+function opPathSpan(f) {
+  const len = vehicles.ego?.length ?? 4.6, from = len / 2 - OP_CAM_AHEAD + 0.2;
+  const lead = f.leads.filter((l) => l.prob >= 0.2).reduce((m, l) => (!m || l.dRel < m.dRel ? l : m), null);
+  const to = lead ? len / 2 + lead.dRel - OP_CAM_AHEAD - 1 : from + OP_PATH_CARS * len;
+  return [from, Math.min(to, 100)];
+}
+const pathColor = new THREE.Color(), speedColor = new THREE.Color();
+function updateOpLines(f, dt) {
   if (!opLines && vehicleLayer.scene) { opLines = makeOpLines(); vehicleLayer.scene.add(opLines.group); }
   if (!opLines) return;
-  if (!f || !settings.opLines) { opLines.group.visible = false; opFrameT = 0; return; }
+  if (!f || !settings.opLines) { opLines.group.visible = false; opFrameT = 0; opGlow = opPathK = 0; return; }
   opLines.group.visible = true;
+
+  // Lane keeping (openpilot steering): the lane lines glow. Eased so it doesn't flicker.
+  opGlow = lerp(opGlow, f.lat === true ? 1 : 0, ease(5, dt));
+  opLines.lanes.forEach((m, i) => {
+    m.material.color.copy(OP_PLAIN).lerp(OP_BRIGHT, opGlow);
+    const g = opLines.glows[i];
+    g.material.opacity = opGlow * 0.75;
+    g.visible = m.visible && opGlow > 0.02;
+  });
+
+  // The path: coloured by our speed while openpilot controls it (red stopped → green at
+  // 35 mph), plain white otherwise. While navigating the route line is the path, so it
+  // shows on top of it only while openpilot drives the speed.
+  const long = f.long === true;
+  const showPath = !!f.path && (long || !trip);
+  opPathK = lerp(opPathK, showPath ? 1 : 0, ease(4, dt));
+  opLongK = lerp(opLongK, long ? 1 : 0, ease(4, dt));
+  opHue = lerp(opHue, speedHue(f.vEgo ?? car.v), ease(3, dt));
+  speedColor.setHSL(opHue / 360, 0.95, 0.55);
+  pathColor.setRGB(1, 1, 1).lerp(speedColor, opLongK);
+  opLines.path.material.color.copy(pathColor);
+  opLines.path.material.opacity = opPathK * (0.35 + 0.5 * opLongK);
+
   if (f.t === opFrameT) return;   // new data comes 10 times a second
   opFrameT = f.t;
   opLines.lanes.forEach((m, i) => {
     const l = f.laneLines?.[i];
     // like openpilot's own screen: as opaque as it is confident (a faint line is still a line)
-    setOpLine(m, l?.pts, l && l.prob >= 0.05 ? 0.25 + clamp(l.prob, 0, 1) * 0.65 : 0);
+    const a = l && l.prob >= 0.05 ? 0.25 + clamp(l.prob, 0, 1) * 0.65 : 0;
+    setOpLine(m, l?.pts, a);
+    setOpLine(opLines.glows[i], l?.pts, a);
+    opLines.glows[i].visible = m.visible && opGlow > 0.02;
   });
   opLines.edges.forEach((m, i) => {
     const e = f.roadEdges?.[i];
     setOpLine(m, e?.pts, e ? clamp(1.1 - e.std, 0.15, 0.7) : 0);
   });
+  const [from, to] = opPathSpan(f);
+  const pts = f.path && opPathK > 0.01 ? cutPath(f.path, from, to) : null;
+  // full strength along most of it, fading out over the last metres
+  setOpLine(opLines.path, pts, 1, (ahead) => clamp((ahead - from) / 0.8, 0, 1) * clamp((to - ahead) / Math.min(4, (to - from) * 0.2), 0, 1));
 }
 
 function updatePerception(dt) {
   const f = feed.latest();
-  updateOpLines(f);
+  updateOpLines(f, dt);
   const leads = f ? f.leads.filter((l) => l.prob >= 0.2).slice(0, 2) : [];   // openpilot already vetted them (status)
   while (vehicleLayer.scene && tracked.length < leads.length) tracked.push(makeTracked());
   tracked.forEach((t, i) => {
@@ -3442,11 +3514,18 @@ function startAppUpdates() {
 // column when there isn't room), and the map credit, drive-time legend and search results
 // stay clear of the card.
 function fitHud() {
+  placeCard();
   const vp = $('viewport').getBoundingClientRect();
   const H = vp.height, W = vp.width;
   const rect = (id) => { const el = $(id); if (!el || el.classList.contains('hidden') || !el.offsetParent) return null; const r = el.getBoundingClientRect(); return { top: r.top - vp.top, bottom: r.bottom - vp.top, left: r.left - vp.left, right: r.right - vp.left }; };
-  const card = rect('tripCard');
-  $('viewport').style.setProperty('--cards-top', `${card ? card.top : H}px`);
+  const shown = rect('tripCard');
+  $('viewport').style.setProperty('--cards-top', `${shown ? shown.top : H}px`);
+  // Dragged up the screen: results and the menu open below it instead.
+  const drop = !!shown && shown.top < H * 0.45;
+  $('tripCard').classList.toggle('drop', drop);
+  if (drop) $('viewport').style.setProperty('--below-card', `${H - shown.bottom}px`);
+  // The buttons, map credit and legend only make room for the card when it sits at the bottom.
+  const card = shown && shown.bottom > H - 60 ? shown : null;
 
   const cam = $('camctl');
   const kids = [...cam.children].filter((c) => c.offsetParent);
@@ -3474,7 +3553,84 @@ function fitHud() {
   $('driveLegend').style.bottom = card ? `${H - card.top + 10}px` : '';
 }
 
+// The trip card ("Where are you going?" and the trip under way) can be dragged anywhere and
+// hidden with the eye at its corner. Its place is kept as fractions of the screen, measured
+// from whichever edge it's nearer, so it stays put across rotations and when it grows.
+function placeCard() {
+  const cards = $('cards'), V = $('viewport').getBoundingClientRect(), p = settings.cardPos;
+  cards.classList.toggle('stowed', !!settings.cardHidden);
+  const show = $('cardShow');
+  show.classList.toggle('hidden', !settings.cardHidden);
+  if (settings.cardHidden) {
+    const q = settings.cardShowPos || { x: 0.5, y: 1 };
+    show.style.left = `${clamp(q.x * V.width - 20, 8, V.width - 48)}px`;
+    show.style.top = `${clamp(q.y * V.height - 20, 8, V.height - 48)}px`;
+  }
+  if (!p) { Object.assign(cards.style, { left: '', top: '', bottom: '', transform: '' }); return; }
+  const w = cards.offsetWidth, h = cards.offsetHeight;
+  const left = clamp(p.x * V.width, 8, Math.max(8, V.width - w - 8));
+  if (p.top != null) {
+    Object.assign(cards.style, { left: `${left}px`, top: `${clamp(p.top * V.height, 8, Math.max(8, V.height - h - 8))}px`, bottom: 'auto', transform: 'none' });
+  } else {
+    Object.assign(cards.style, { left: `${left}px`, top: 'auto', bottom: `${clamp(p.bottom * V.height, 8, Math.max(8, V.height - h - 8))}px`, transform: 'none' });
+  }
+}
+function bindCardDrag() {
+  const cards = $('cards'), card = $('tripCard'), vp = $('viewport');
+  let drag = null;
+  card.addEventListener('pointerdown', (e) => {
+    if (e.button > 0) return;
+    if (!e.target.closest('#cardGrip') && e.target.closest('input, button, a, label, .chip, .cat, .res, .menu, #results')) return;
+    const r = cards.getBoundingClientRect(), V = vp.getBoundingClientRect();
+    drag = { id: e.pointerId, x0: e.clientX, y0: e.clientY, l: r.left - V.left, t: r.top - V.top, on: false };
+  });
+  addEventListener('pointermove', (e) => {
+    if (!drag || e.pointerId !== drag.id) return;
+    const dx = e.clientX - drag.x0, dy = e.clientY - drag.y0;
+    if (!drag.on) {
+      if (Math.hypot(dx, dy) < 6) return;
+      drag.on = true;
+      cards.classList.add('dragging');
+      try { card.setPointerCapture(e.pointerId); } catch {}
+    }
+    const V = vp.getBoundingClientRect();
+    Object.assign(cards.style, {
+      left: `${clamp(drag.l + dx, 8, Math.max(8, V.width - cards.offsetWidth - 8))}px`,
+      top: `${clamp(drag.t + dy, 8, Math.max(8, V.height - cards.offsetHeight - 8))}px`,
+      bottom: 'auto', transform: 'none',
+    });
+    e.preventDefault();
+  }, { passive: false });
+  const end = (e) => {
+    if (!drag || e.pointerId !== drag.id) return;
+    if (drag.on) {
+      const r = cards.getBoundingClientRect(), V = vp.getBoundingClientRect();
+      const x = (r.left - V.left) / V.width, top = r.top - V.top, bottom = V.bottom - r.bottom;
+      setSetting('cardPos', top + r.height / 2 < V.height / 2 ? { x, top: top / V.height } : { x, bottom: bottom / V.height });
+      cards.classList.remove('dragging');
+      dragEnded = performance.now();
+      fitHud();
+    }
+    drag = null;
+  };
+  // a drag isn't a tap on whatever it ended over
+  let dragEnded = -1e9;
+  addEventListener('click', (c) => { if (performance.now() - dragEnded < 350) { c.stopPropagation(); c.preventDefault(); } }, { capture: true });
+  addEventListener('pointerup', end);
+  addEventListener('pointercancel', end);
+  $('cardGrip').addEventListener('dblclick', () => { setSetting('cardPos', null); fitHud(); });
+  $('cardHide').addEventListener('click', (e) => {
+    e.stopPropagation();
+    const r = $('cardHide').getBoundingClientRect(), V = vp.getBoundingClientRect();
+    setSetting('cardShowPos', { x: (r.left + r.width / 2 - V.left) / V.width, y: (r.top + r.height / 2 - V.top) / V.height });
+    setSetting('cardHidden', true);
+    fitHud();
+  });
+  $('cardShow').addEventListener('click', () => { setSetting('cardHidden', false); fitHud(); });
+}
+
 function bindUI() {
+  bindCardDrag();
   fitHud();
   addEventListener('resize', fitHud);
   const ro = new ResizeObserver(() => fitHud());

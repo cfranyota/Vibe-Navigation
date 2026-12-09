@@ -4,7 +4,8 @@
 // Server-Sent Events, and this module turns it into one neutral frame:
 //
 //   { t, vEgo, leads: [{ id, dRel, side, vRel, vLead, prob }],
-//     laneLines: [{ y, prob, pts }], roadEdges: [{ y, std, pts }] }
+//     laneLines: [{ y, prob, pts }], roadEdges: [{ y, std, pts }],
+//     path: [[ahead, right], …] | null, lat: bool | null, long: bool | null }
 //
 //   dRel   metres from our front bumper to the lead's rear bumper
 //   side   metres to the right of our car's centre line (openpilot's yRel is left-positive)
@@ -20,6 +21,7 @@ export const STALE_MS = 3000;        // older than this: simulated traffic takes
 export const LOST_MS = 5000;         // nothing for this long: tell the user the signal is lost
 export const UNREACHABLE_MS = 6000;  // never got through for this long: say we can't reach it
 export const BRIDGE_PORT = 8089;
+export const RECONNECT_MS = 8000;    // nothing for this long: drop the connection and dial again
 
 /**
  * What the user typed → the bridge's stream URL. Takes just the comma's IP address
@@ -87,7 +89,12 @@ export function parseFrame(msg, now = Date.now()) {
     const c = curvePts(ln);
     if (c) roadEdges.push({ y: c.y, std: num(mv.roadEdgeStds?.[i]) ?? 1, pts: c.pts });
   });
-  return { t: now, vEgo, leads, laneLines, roadEdges };
+  // The path openpilot plans to drive, and whether it is steering (lat) and controlling
+  // speed (long) right now; null when the bridge doesn't say (older bridges).
+  const path = mv?.position ? curvePts(mv.position)?.pts ?? null : null;
+  const cc = msg.carControl;
+  const flag = (v) => (typeof v === 'boolean' ? v : null);
+  return { t: now, vEgo, leads, laneLines, roadEdges, path, lat: flag(cc?.latActive), long: flag(cc?.longActive) };
 }
 
 // {x: [...], y: [...]} → { y (nearest), pts: [[ahead, right], …] } with only usable points.
@@ -122,6 +129,37 @@ export function ribbonStrip(pts, width) {
   return out;
 }
 
+/** Path colour while openpilot controls speed: red when stopped, through orange and yellow,
+ *  to green at GREEN_AT m/s (35 mph) and faster. Returns HSL hue in degrees (0 red … 120 green). */
+export const GREEN_AT = 35 * 0.44704;
+export const speedHue = (v) => 120 * Math.min(1, Math.max(0, (v ?? 0) / GREEN_AT));
+
+/** Cut a path ([[ahead, right], …]) to run from `from` to `to` metres ahead, interpolating the ends. */
+export function cutPath(pts, from, to) {
+  if (!pts || pts.length < 2 || !(to > from)) return null;
+  const at = (x) => {
+    for (let i = 1; i < pts.length; i++) {
+      if (pts[i][0] >= x) {
+        const [x0, y0] = pts[i - 1], [x1, y1] = pts[i], k = (x - x0) / (x1 - x0 || 1);
+        return [x, y0 + (y1 - y0) * Math.min(1, Math.max(0, k))];
+      }
+    }
+    return null;
+  };
+  const a = at(from), b = at(to) ?? pts[pts.length - 1];
+  if (!a || b[0] <= a[0]) return null;
+  const out = [a];
+  for (const p of pts) if (p[0] > from && p[0] < b[0]) out.push(p);
+  out.push(b);
+  // openpilot's points are sparse far out: add some so the ribbon bends smoothly
+  const fine = [out[0]];
+  for (let i = 1; i < out.length; i++) {
+    const [x0, y0] = out[i - 1], [x1, y1] = out[i], n = Math.ceil((x1 - x0) / 2);
+    for (let j = 1; j <= n; j++) fine.push([x0 + (x1 - x0) * j / n, y0 + (y1 - y0) * j / n]);
+  }
+  return fine;
+}
+
 /**
  * Connects to the bridge and keeps the latest frame. `url` is the bridge's stream URL,
  * e.g. http://192.168.43.1:8089/stream (comma's hotspot address). Reconnects by itself.
@@ -147,19 +185,34 @@ export class PerceptionFeed {
   open() {
     if (typeof EventSource === 'undefined') { this.setState('off'); return; }
     this.setState('connecting');
-    const es = new EventSource(this.url);
-    this.es = es;
+    this.dial();
     // A first attempt often fails and EventSource retries by itself a few seconds later,
     // so only say we can't reach the comma if nothing has arrived after UNREACHABLE_MS.
     clearTimeout(this.timer);
     this.timer = setTimeout(() => {
-      if (this.es === es && this.state === 'connecting') this.setState('unreachable');
+      if (this.es && this.state === 'connecting') this.setState('unreachable');
     }, UNREACHABLE_MS);
+    // EventSource only retries when the connection closes. If the comma vanishes from the
+    // network (car switched off, Wi-Fi out of range) the connection can hang open with
+    // nothing coming, so after RECONNECT_MS of silence start a fresh one.
+    clearInterval(this.watch);
+    this.watch = setInterval(() => {
+      if (!this.es) return;
+      if (this.es.readyState === 2 || Date.now() - this.heard > RECONNECT_MS) this.dial();
+    }, 2000);
+  }
+
+  dial() {
+    this.es?.close();
+    const es = new EventSource(this.url);
+    this.es = es;
+    this.heard = Date.now();
     es.onmessage = (e) => {
       let msg;
       try { msg = JSON.parse(e.data); } catch { return; }
       const f = parseFrame(msg);
       if (!f) return;
+      this.heard = Date.now();
       this.frame = f;
       if (this.state !== 'live') this.setState('live');
     };
@@ -169,6 +222,7 @@ export class PerceptionFeed {
 
   close() {
     clearTimeout(this.timer);
+    clearInterval(this.watch);
     this.es?.close();
     this.es = null;
     this.frame = null;

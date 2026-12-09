@@ -79,6 +79,8 @@
     <!-- Bottom cards -->
     <div id="cards">
       <div class="card trip" id="tripCard">
+        <div class="grip" id="cardGrip" title="Drag to move · double-tap to put it back"></div>
+        <button class="card-eye" id="cardHide" title="Hide"><svg viewBox="0 0 24 24"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg></button>
         <div id="results" class="results hidden"></div>
         <div id="tripIdle">
           <div class="where" id="whereTitle">Where are you going?</div>
@@ -118,6 +120,8 @@
         </div>
       </div>
     </div>
+
+    <button class="pill icon hidden" id="cardShow" title="Show the trip card"><svg viewBox="0 0 24 24"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/><path d="M4 4l16 16"/></svg></button>
 
     <!-- Settings -->
     <div id="settings" class="sheet hidden">
